@@ -9,6 +9,7 @@ interface Engine {
 
 let engine: Engine | undefined;
 let modelsLoaded = false;
+let debug = false;
 
 async function loadModels(engine: Engine, engineUrl: string) {
   const weights = await Promise.all(['opening.weights', 'specialist.weights', 'late.weights'].map(async (name) => {
@@ -47,13 +48,20 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         }) as Engine;
       }
       if (!modelsLoaded) await loadModels(engine, engineUrl);
-      engine.cwrap('start_game', null, ['number', 'number'])(seed, Number(settings.strength === 'fast'));
+      debug = data.debug;
+      engine.cwrap('start_game', null, ['number', 'number', 'number'])(
+        seed, Number(settings.strength === 'fast'), Number(debug),
+      );
     } else {
       if (!engine) throw new Error('Start a game first.');
       if (data.type === 'advance') engine.cwrap('advance_game', null, [])();
       else accepted = Boolean(engine.cwrap('play_action', 'number', ['number', 'number'])(...data.action));
     }
     const json = engine.cwrap('game_state', 'string', [])();
+    if (debug) {
+      const log = String(engine.cwrap('take_decision_log', 'string', [])());
+      if (log) console.log(log.trimEnd());
+    }
     send({ state: JSON.parse(String(json)) as GameState, accepted, action: data.type });
   } catch (error) {
     send({ error: error instanceof Error ? error.message : String(error) });

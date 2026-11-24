@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <iomanip>
 #include <ostream>
 #include <sstream>
@@ -12,6 +13,15 @@ namespace {
 
 using Mask = std::uint32_t;
 constexpr Mask all_tiles = (Mask{1} << Domino::tile_count) - 1;
+constexpr double neural_gap_threshold = 0.15;
+
+double neural_hand_multiplier(double gap) {
+    if (gap <= neural_gap_threshold) return 1.0;
+    if (gap < 0.18) return std::lerp(1.0, 0.50, (gap - neural_gap_threshold) / (0.18 - neural_gap_threshold));
+    if (gap < 0.30) return std::lerp(0.50, 0.25, (gap - 0.18) / (0.30 - 0.18));
+    if (gap < 0.60) return std::lerp(0.25, 0.10, (gap - 0.30) / (0.60 - 0.30));
+    return 0.10;
+}
 
 Mask bit(Domino tile) {
     return Mask{1} << tile.id();
@@ -152,24 +162,10 @@ void HandCandidates::log_estimates(std::ostream& log, std::span<const Domino> ac
     const auto actual = std::ranges::find(hands_, mask(actual_hand), &Candidate::hand);
     double total_weight = 0.0;
     std::size_t actual_rank = actual == hands_.end() ? 0 : 1;
-    std::array<double, Domino::tile_count> tile_weights{};
     for (const auto& candidate : hands_) {
         total_weight += candidate.weight;
         if (actual != hands_.end() && higher_rank(candidate, *actual)) ++actual_rank;
-        for (Mask tiles = candidate.hand; tiles != 0; tiles &= tiles - 1) {
-            tile_weights[std::countr_zero(tiles)] += candidate.weight;
-        }
     }
-
-    std::vector<Domino> ranked_tiles;
-    for (auto tile : Domino::all()) {
-        if (tile_weights[tile.id()] > 0.0) ranked_tiles.push_back(tile);
-    }
-    std::ranges::stable_sort(ranked_tiles, std::ranges::greater{},
-                             [&](Domino tile) { return tile_weights[tile.id()]; });
-    std::array<Candidate, 5> top_hands{};
-    const auto top_end = std::partial_sort_copy(hands_.begin(), hands_.end(), top_hands.begin(),
-                                                top_hands.end(), higher_rank);
 
     std::ostringstream summary;
     const auto print_tile = [&](Domino tile) { summary << '[' << tile.high() << ',' << tile.low() << ']'; };
@@ -182,32 +178,28 @@ void HandCandidates::log_estimates(std::ostream& log, std::span<const Domino> ac
             first = false;
         }
     };
-    const auto print_tile_probability = [&](Domino tile) {
-        summary << "  ";
-        print_tile(tile);
-        summary << "  ";
-        print_probability(tile_weights[tile.id()] / total_weight);
-        summary << '\n';
+    const auto print_ranked_hands = [&](const char* heading, auto compare) {
+        std::array<Candidate, 5> ranked{};
+        const auto end = std::partial_sort_copy(hands_.begin(), hands_.end(), ranked.begin(), ranked.end(), compare);
+        summary << "\n" << heading << "\n";
+        for (auto candidate = ranked.begin(); candidate != end; ++candidate) {
+            summary << "  ";
+            print_probability(candidate->weight / total_weight);
+            summary << "  ";
+            print_hand(tiles_from(candidate->hand));
+            summary << '\n';
+        }
     };
 
-    constexpr std::size_t tile_limit = 5;
-    const auto visible = std::min(tile_limit, ranked_tiles.size());
     const double uniform = 1.0 / hands_.size();
     summary << std::fixed << std::setprecision(3) << hands_.size()
             << " possible hands\nUniform hand probability: ";
     print_probability(uniform);
-    summary << "\n\nMost likely tiles:\n";
-    for (std::size_t i = 0; i < visible; ++i) print_tile_probability(ranked_tiles[i]);
-    summary << "\nLeast likely tiles:\n";
-    for (std::size_t i = 0; i < visible; ++i) print_tile_probability(ranked_tiles[ranked_tiles.size() - 1 - i]);
-    summary << "\nMost likely hands:\n";
-    for (auto candidate = top_hands.begin(); candidate != top_end; ++candidate) {
-        summary << "  ";
-        print_probability(candidate->weight / total_weight);
-        summary << "  ";
-        print_hand(tiles_from(candidate->hand));
-        summary << '\n';
-    }
+    summary << '\n';
+    print_ranked_hands("Most likely hands:", higher_rank);
+    print_ranked_hands("Least likely hands:", [&](const Candidate& first, const Candidate& second) {
+        return higher_rank(second, first);
+    });
 
     const double probability = actual == hands_.end() ? 0.0 : actual->weight / total_weight;
     summary << "\nActual hand:\n  ";
@@ -271,19 +263,28 @@ std::vector<SearchSample> HandCandidates::sample(const Game& position, std::size
 InferenceReport HandCandidates::observe_with_inference(
     const Game& before, const Game& after, const TurnResult& result, std::mt19937& random,
     std::chrono::steady_clock::time_point deadline, std::size_t workers,
-    const SettlementSearchOptions* neural_options, std::size_t neural_hand_limit) {
+    const SettlementSearchOptions* neural_options, std::size_t neural_hand_limit, InferenceWeightLog* weight_log) {
     observe(after, result);
     if (bayesian_ && !result.round && result.actor && result.actor != observer_) {
         if (const auto* move = std::get_if<Move>(&result.action)) {
-            return infer(before, *move, random, deadline, workers, neural_options, neural_hand_limit);
+            return infer(before, *move, random, deadline, workers, neural_options, neural_hand_limit, 0, weight_log);
         }
     }
     return {};
 }
 
+InferenceReport HandCandidates::revisit_move(
+    const Game& before, Move observed, TileMask restored_tiles, std::mt19937& random,
+    std::chrono::steady_clock::time_point deadline, std::size_t workers,
+    const SettlementSearchOptions& options, std::size_t hand_limit, InferenceWeightLog* weight_log) {
+    if (!bayesian_) return {};
+    return infer(before, observed, random, deadline, workers, &options, hand_limit, restored_tiles, weight_log);
+}
+
 InferenceReport HandCandidates::infer(const Game& before, Move observed, std::mt19937& random,
                                     std::chrono::steady_clock::time_point deadline, std::size_t workers,
-                                    const SettlementSearchOptions* neural_options, std::size_t neural_hand_limit) {
+                                    const SettlementSearchOptions* neural_options, std::size_t neural_hand_limit,
+                                    TileMask restored_tiles, InferenceWeightLog* weight_log) {
     const Seat opponent = observer_ == Seat::first ? Seat::second : Seat::first;
     InferenceReport report;
     report.candidates = hands_.size();
@@ -295,11 +296,11 @@ InferenceReport HandCandidates::infer(const Game& before, Move observed, std::mt
         return report;
     }
     const std::size_t breadth = neural_options ? 4 : 10;
-    const double gap = neural_options ? 0.15 : 0.025;
+    const double gap_threshold = neural_options ? neural_gap_threshold : 0.025;
     const auto original_unknown = unknown_tiles(before, observer_);
     const auto own_size = before.player(observer_).hand.size();
     const auto canonical = before.canonical_move(observed);
-    std::vector<std::size_t> bad_hands;
+    std::vector<std::pair<std::size_t, double>> penalties;
 
     for (std::size_t index = 0; index < hands_.size(); ++index) {
         if (std::chrono::steady_clock::now() >= deadline) {
@@ -307,7 +308,7 @@ InferenceReport HandCandidates::infer(const Game& before, Move observed, std::mt
             return report;
         }
         const auto remaining = hands_[index].hand;
-        const auto full_hand = remaining | bit(observed.tile);
+        const auto full_hand = remaining | restored_tiles | bit(observed.tile);
         auto hypothetical = before.with_hidden_tiles(observer_, tiles_from(full_hand),
                                                       tiles_from(original_unknown & ~full_hand)).value();
         if (hypothetical.legal_actions().size() == 1) {
@@ -345,21 +346,23 @@ InferenceReport HandCandidates::infer(const Game& before, Move observed, std::mt
             return scored->score;
         };
         const auto& best = *std::ranges::max_element(search.scores, {}, &ScoredAction::score);
-        bool plausible = best.score - score_for(search, canonical) <= gap;
-        if (!plausible && neural_options) {
+        double confirmed_gap = best.score - score_for(search, canonical);
+        if (confirmed_gap > gap_threshold && neural_options) {
             sample_worlds();
             const auto confirm = search_until(hypothetical, opponent, 5, worlds, deadline, workers, *neural_options);
             if (confirm.timed_out) {
                 report.timed_out = true;
                 return report;
             }
-            plausible = score_for(confirm, std::get<Move>(best.action)) - score_for(confirm, canonical) <= gap;
+            const double confirmation_gap = score_for(confirm, std::get<Move>(best.action))
+                                          - score_for(confirm, canonical);
+            confirmed_gap = std::min(confirmed_gap, confirmation_gap);
         }
-        if (plausible) {
+        if (confirmed_gap <= gap_threshold) {
             ++report.good;
         } else {
             ++report.bad;
-            bad_hands.push_back(index);
+            penalties.emplace_back(index, neural_options ? neural_hand_multiplier(confirmed_gap) : 0.2);
         }
     }
 
@@ -367,8 +370,22 @@ InferenceReport HandCandidates::infer(const Game& before, Move observed, std::mt
         report.timed_out = true;
         return report;
     }
-    if (bad_hands.empty() || bad_hands.size() == hands_.size()) return report;
-    for (auto index : bad_hands) hands_[index].weight *= neural_options ? 0.65 : 0.2;
+    if (penalties.empty() || penalties.size() == hands_.size()) return report;
+    for (const auto& [index, multiplier] : penalties) {
+        auto& candidate = hands_[index];
+        const double previous = candidate.weight;
+        candidate.weight *= multiplier;
+        if (weight_log && weight_log->remaining > 0) {
+            --weight_log->remaining;
+            auto& output = weight_log->output;
+            output << "Downweighted current hand:";
+            for (auto tile : tiles_from(candidate.hand)) {
+                output << " [" << tile.high() << ',' << tile.low() << ']';
+            }
+            output << " | weight " << previous << " -> " << candidate.weight
+                   << " (x" << multiplier << ")\n";
+        }
+    }
     report.updated = true;
     return report;
 }

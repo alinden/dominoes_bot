@@ -28,7 +28,7 @@ export interface GameState {
 }
 
 export type Request =
-  | { type: 'start'; engineUrl: string; settings: Settings; seed: number }
+  | { type: 'start'; engineUrl: string; settings: Settings; seed: number; debug: boolean }
   | { type: 'advance' }
   | { type: 'play'; action: Action };
 

@@ -21,8 +21,14 @@ It reconstructs a candidate hand, then scores the move and its
 alternatives from the opponent's perspective using sampled hidden tiles.
 In the browser, it downweights a hand only when a shallow neural search and a
 deeper check with fresh samples both favor the same alternative by more than
-0.15 on the engine's −1 to +1 value scale. If inference runs out of time, it
+0.15 on the engine's −1 to +1 value scale. The smaller of those gaps sets
+the penalty, from no reduction at 0.15 to a multiplier of 0.10 at 0.60.
+If inference runs out of time, it
 keeps the hard evidence and skips the reweighting for that turn.
+Once inference first completes in a round, later turns use any remaining
+budget to revisit skipped moves, newest first. The browser can rewind past
+a single forced draw followed by a play because that play reveals the
+drawn tile. It stops where a draw sequence leaves a tile unidentified.
 
 ### Search sampled futures
 

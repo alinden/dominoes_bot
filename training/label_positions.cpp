@@ -310,6 +310,9 @@ struct GenerationBand {
     const char* excluded_boards = nullptr;
     bool compare_leaf_values = false;
     bool distinct_decisions = false;
+    bool require_full_hands = false;
+    int retry_seconds = 0;
+    std::ostream* retry_timings = nullptr;
 };
 
 void benchmark_generated(const Position& position, int breadth, int seconds, std::mt19937& random,
@@ -369,6 +372,25 @@ void generate_positions(int limit, int draws_per_hand, int seconds, int first_se
     }
     std::mt19937 label_random(first_seed);
     std::mt19937 order_random(first_seed ^ 613);
+    struct RetryPosition {
+        Position position;
+        std::mt19937 samples;
+    };
+    std::vector<RetryPosition> retries;
+    const auto timed_attempt = [&](const Position& position, int budget, std::mt19937 samples, const BandPolicy& policy) {
+        const auto placed = position.game.board().size();
+        const auto start = Clock::now();
+        const bool settled = label(position, draws_per_hand * position.hands.size(), budget, samples,
+                                   policy.for_board(placed), nullptr, policy.shared_queue);
+        const auto ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        *band->retry_timings << position.seed << ',' << position.turn << ',' << placed << ','
+                             << position.game.boneyard().size() << ',' << position.hands.size() << ','
+                             << budget << ',' << settled << ',' << ms << '\n' << std::flush;
+        return settled;
+    };
+    if (band && band->retry_timings) {
+        *band->retry_timings << "seed,turn,board_tiles,boneyard,hands,cap_seconds,settled,milliseconds\n" << std::flush;
+    }
     if (band && band->benchmark) {
         std::cout << "seed,turn,board_tiles,boneyard,hands,order,"
                   << (band->compare_leaf_values ? "completed,milliseconds,moves,scores" : "settled,milliseconds")
@@ -406,7 +428,8 @@ void generate_positions(int limit, int draws_per_hand, int seconds, int first_se
                     : can_jam(game, legal) ? Category::jam : Category::ordinary;
                 const auto& belief = beliefs[static_cast<int>(*seat)];
                 auto hands = select_hands(game, *seat, belief ? &*belief : nullptr, max_hands, label_random);
-                if (!band || !band->distinct_decisions || hands.size() == static_cast<std::size_t>(max_hands)) {
+                if (!band || !(band->distinct_decisions || band->require_full_hands) ||
+                    hands.size() == static_cast<std::size_t>(max_hands)) {
                     round.emplace_back(Position{game, std::move(hands), seed, 1, turn, 0}, category);
                 }
             }
@@ -439,7 +462,13 @@ void generate_positions(int limit, int draws_per_hand, int seconds, int first_se
                 position.category = categories[static_cast<std::size_t>(category)];
                 const auto breadth = draws_per_hand * position.hands.size();
                 const auto* policy = band ? &band->policies[placed <= 8 ? band->early_order : band->late_order] : nullptr;
-                if (band && band->benchmark) {
+                if (band && band->retry_timings) {
+                    const auto samples = label_random;
+                    label_random.discard(1);
+                    if (!timed_attempt(position, seconds, samples, *policy)) {
+                        retries.push_back({std::move(position), samples});
+                    }
+                } else if (band && band->benchmark) {
                     benchmark_generated(position, breadth, seconds, label_random, *band, order_random);
                 } else if (!label(position, breadth, seconds, label_random,
                                   policy ? policy->for_board(placed) : SettlementSearchOptions{},
@@ -456,6 +485,18 @@ void generate_positions(int limit, int draws_per_hand, int seconds, int first_se
             }
             round.clear();
         }
+    }
+    if (band && band->retry_timings) {
+        if (accepted != limit) throw std::runtime_error("Could not meet the diversity quotas");
+        std::cerr << "First pass settled " << accepted - retries.size() << " of " << accepted << " boards; "
+                  << retries.size() << " queued for retry\n";
+        std::size_t recovered = 0;
+        for (const auto& retry : retries) {
+            recovered += timed_attempt(retry.position, band->retry_seconds, retry.samples, band->policies.front());
+        }
+        std::cerr << "Retries recovered " << recovered << " of " << retries.size() << " boards\n"
+                  << "Total settled: " << accepted - retries.size() + recovered << " of " << accepted << '\n';
+        return;
     }
     if (band && band->benchmark) {
         std::cerr << "Benchmarked " << accepted << " of " << limit << " distinct boards\n";
@@ -633,10 +674,12 @@ int main(int argc, char** argv) {
         }
         if ((mode == "benchmark-band" && (argc == 10 || argc == 12 || argc == 13)) ||
             (mode == "benchmark-phases" && argc == 10) ||
-            (mode == "benchmark-opening" && argc == 10) ||
+            (mode == "benchmark-opening" && (argc == 10 || argc == 11)) ||
+            (mode == "benchmark-opening-retry" && argc == 12) ||
+            (mode == "generate-opening" && argc == 11) ||
             (mode == "benchmark-queue" && argc == 10) ||
             (mode == "generate-phases" && argc == 11) ||
-            (mode == "generate-band" && (argc == 12 || argc == 14 || argc == 15))) {
+            (mode == "generate-band" && (argc == 12 || argc >= 14))) {
             const int count = std::stoi(argv[2]);
             const int draws = std::stoi(argv[3]);
             const int seconds = std::stoi(argv[4]);
@@ -648,12 +691,41 @@ int main(int argc, char** argv) {
             const ValueOrder first(argv[7]);
             const ValueOrder medium(argv[8]);
             const ValueOrder wide(argv[9]);
-            if (mode == "benchmark-opening") {
+            if (mode == "benchmark-opening" || mode == "benchmark-opening-retry" || mode == "generate-opening") {
                 const OrderingPhase opening{std::cref(wide), 0, 5, 0, 14};
                 const OrderingPhase midgame{std::cref(first), 6, 12, 8, 14};
                 const OrderingPhase endgame{std::cref(medium), 13, 27, 4, 6};
                 const std::array previous{midgame, endgame};
                 const std::array with_opening{opening, midgame, endgame};
+                if (mode == "generate-opening") {
+                    GenerationBand band{{{"opening", {{}, true, false, 0, with_opening}, {}, true}}, 0, 0, false, 3, 3};
+                    band.excluded_boards = argv[10];
+                    band.require_full_hands = true;
+                    generate_positions(count, draws, seconds, seed, hands, &band);
+                    return 0;
+                }
+                if (mode == "benchmark-opening-retry") {
+                    const int retry_seconds = std::stoi(argv[10]);
+                    if (retry_seconds <= seconds) throw std::runtime_error("Retry must have a longer timeout");
+                    std::ofstream timings(argv[11]);
+                    if (!timings) throw std::runtime_error("Could not open retry timings");
+                    GenerationBand band{{{"opening", {{}, true, false, 0, with_opening}, {}, true}}, 0, 0, false, 3, 3};
+                    band.require_full_hands = true;
+                    band.retry_seconds = retry_seconds;
+                    band.retry_timings = &timings;
+                    generate_positions(count, draws, seconds, seed, hands, &band);
+                    return 0;
+                }
+                if (argc == 11) {
+                    const ValueOrder retrained(argv[10]);
+                    const std::array with_retrained{OrderingPhase{std::cref(retrained), 0, 5, 0, 14}, midgame, endgame};
+                    const GenerationBand band{{
+                        {"original-opening", {{}, true, false, 0, with_opening}, {}, true},
+                        {"retrained-opening", {{}, true, false, 0, with_retrained}, {}, true},
+                    }, 0, 0, true, 3, 3};
+                    generate_positions(count, draws, seconds, seed, hands, &band);
+                    return 0;
+                }
                 const GenerationBand band{{
                     {"two-phase", {{}, true, false, 0, previous}, {}, true},
                     {"three-phase", {{}, true, false, 0, with_opening}, {}, true},
@@ -715,12 +787,18 @@ int main(int argc, char** argv) {
                 };
                 band.early_order = find_policy(argv[10]);
                 band.late_order = find_policy(argv[11]);
-                if (argc == 15) {
-                    if (std::string_view(argv[14]) != "--shared-queue") {
+                for (int arg = 14; arg < argc; ++arg) {
+                    const std::string_view flag = argv[arg];
+                    if (flag == "--shared-queue") {
+                        band.policies[band.early_order].shared_queue = true;
+                        band.policies[band.late_order].shared_queue = true;
+                    } else if (flag == "--exclude-boards" && arg + 1 < argc) {
+                        band.excluded_boards = argv[++arg];
+                    } else if (flag == "--require-full-hands") {
+                        band.require_full_hands = true;
+                    } else {
                         throw std::runtime_error("Unknown band generation option");
                     }
-                    band.policies[band.early_order].shared_queue = true;
-                    band.policies[band.late_order].shared_queue = true;
                 }
             }
             generate_positions(count, draws, seconds, seed, hands, &band);

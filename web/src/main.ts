@@ -17,6 +17,9 @@ const bestOfInput = settingsForm.elements.namedItem('bestOf') as RadioNodeList;
 const next = get<HTMLButtonElement>('next-game');
 
 const engineUrl = new URL(`${import.meta.env.BASE_URL}engine/dominoes.mjs`, document.baseURI).href;
+const localHosts = ['localhost', '127.0.0.1', '[::1]'];
+const debug = localHosts.includes(window.location.hostname)
+  && new URLSearchParams(window.location.search).get('debug') === '1';
 let settings: Settings;
 let worker: Worker;
 let timer: number | undefined;
@@ -95,7 +98,7 @@ function startGame() {
   notice.textContent = '';
   next.hidden = true;
   status.textContent = 'Loading the local engine…';
-  send({ type: 'start', settings, engineUrl, seed: crypto.getRandomValues(new Uint32Array(1))[0] });
+  send({ type: 'start', settings, engineUrl, debug, seed: crypto.getRandomValues(new Uint32Array(1))[0] });
 }
 
 function submitAction(action: Action) {

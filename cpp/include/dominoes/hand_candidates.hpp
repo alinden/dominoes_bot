@@ -25,6 +25,11 @@ struct DecisionSamples {
     bool all_draw_orders = false;
 };
 
+struct InferenceWeightLog {
+    std::ostream& output;
+    std::size_t remaining = 10;
+};
+
 void log_inference(std::ostream& log, const InferenceReport& report);
 
 class HandCandidates {
@@ -38,7 +43,13 @@ public:
     InferenceReport observe_with_inference(
         const Game& before, const Game& after, const TurnResult& result, std::mt19937& random,
         std::chrono::steady_clock::time_point deadline, std::size_t workers,
-        const SettlementSearchOptions* neural_options = nullptr, std::size_t neural_hand_limit = 1000);
+        const SettlementSearchOptions* neural_options = nullptr, std::size_t neural_hand_limit = 1000,
+        InferenceWeightLog* weight_log = nullptr);
+    // Score earlier evidence against the current candidates, restoring known removed tiles.
+    InferenceReport revisit_move(const Game& before, Move observed, TileMask restored_tiles,
+                                 std::mt19937& random, std::chrono::steady_clock::time_point deadline,
+                                 std::size_t workers, const SettlementSearchOptions& options, std::size_t hand_limit,
+                                 InferenceWeightLog* weight_log = nullptr);
     std::vector<SearchSample> sample(const Game& position, std::size_t count,
                                      std::mt19937& random) const;
     DecisionSamples sample_for_search(const Game& position, std::size_t breadth,
@@ -59,7 +70,8 @@ private:
     std::discrete_distribution<std::size_t> weighted_picker() const;
     InferenceReport infer(const Game& before, Move observed, std::mt19937& random,
                           std::chrono::steady_clock::time_point deadline, std::size_t workers,
-                          const SettlementSearchOptions* neural_options, std::size_t neural_hand_limit);
+                          const SettlementSearchOptions* neural_options, std::size_t neural_hand_limit,
+                          TileMask restored_tiles, InferenceWeightLog* weight_log);
     Seat observer_;
     bool bayesian_;
     std::vector<Candidate> hands_;
