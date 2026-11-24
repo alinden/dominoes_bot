@@ -1,4 +1,4 @@
-import type { GameState } from './protocol';
+import type { Action, GameState } from './protocol';
 
 type Pips = [number, number];
 type Vector = [number, number];
@@ -9,6 +9,7 @@ interface Tile {
   height: number;
   pips: Pips;
 }
+type End = [x: number, y: number, dx: number, dy: number];
 const axes: Vector[] = [[-1, 0], [1, 0], [0, -1], [0, 1]];
 const startingSize = 4;
 const pipsById = Array.from({ length: 7 }, (_, high) =>
@@ -37,13 +38,13 @@ function face(pips: Pips | undefined, vertical = false) {
   return element;
 }
 
-function layout(state: GameState, preferredWidth: number, preferredHeight: number, narrow: boolean) {
+function layout(state: GameState, preferredWidth: number, preferredHeight: number, narrow: boolean, review: boolean) {
   const chains = state.chains.map((chain) => [...chain].reverse());
   const anchor = pipsById[state.spinner] ?? chains[0].shift();
   if (!anchor) return;
   const spinner = state.spinner >= 0;
   const center: Tile = { x: 0, y: 0, width: spinner ? 1 : 2, height: spinner ? 2 : 1, pips: anchor };
-  const padding = narrow ? 1.5 : 2;
+  const padding = review ? 4.2 : narrow ? 1.5 : 2;
   const armOrder = chains.map((_, arm) => arm);
   // Route the longest chain last on narrow screens, when the space it must avoid is known.
   if (narrow) armOrder.sort((a, b) => chains[a].length - chains[b].length);
@@ -59,7 +60,7 @@ function layout(state: GameState, preferredWidth: number, preferredHeight: numbe
 
   interface Route {
     tiles: Tile[];
-    ends: Vector[];
+    ends: End[];
     bends: number;
     near: number;
     cost: number;
@@ -116,7 +117,7 @@ function layout(state: GameState, preferredWidth: number, preferredHeight: numbe
       }
       routes = choices.map(({ px, py, ...choice }) => {
         const ends = [...choice.ends];
-        ends[arm] = [px, py];
+        ends[arm] = [px, py, choice.dx, choice.dy];
         return { ...choice, ends };
       });
     }
@@ -127,7 +128,60 @@ function layout(state: GameState, preferredWidth: number, preferredHeight: numbe
   if (best) return { tiles: best.tiles, ends: best.ends, ...bounds(best.tiles) };
 }
 
-export function renderBoard(root: HTMLElement, state: GameState) {
+const reviewBoards = new WeakMap<HTMLElement, {
+  table: HTMLElement;
+  state: GameState;
+  arrangement: ReturnType<typeof layout>;
+}>();
+
+function positionTile(element: HTMLElement, tile: Tile, width: number, height: number, left: number, top: number) {
+  element.style.left = `${(tile.x - tile.width / 2 - left) / width * 100}%`;
+  element.style.top = `${(tile.y - tile.height / 2 - top) / height * 100}%`;
+  element.style.width = `${tile.width / width * 100}%`;
+  element.style.height = `${tile.height / height * 100}%`;
+}
+
+export function previewBoardMove(root: HTMLElement, action?: Action) {
+  root.querySelector('.review-preview-tile')?.remove();
+  const board = reviewBoards.get(root);
+  if (!board || !action || action[0] < 0) return;
+  const [id, direction] = action;
+  const { table, state, arrangement } = board;
+  const [high, low] = pipsById[id];
+  const double = high === low;
+  const { width, height, left, top } = arrangement ??
+    { width: startingSize, height: startingSize, left: -startingSize / 2, top: -startingSize / 2 };
+  let tile: Tile = { x: 0, y: 0, width: double ? 1 : 2, height: double ? 2 : 1, pips: [high, low] };
+  if (arrangement) {
+    const [x, y, dx, dy] = arrangement.ends[direction];
+    const inner = state.spinner < 0 && direction === 1
+      ? state.chains[0].at(-1)?.[1]
+      : state.chains[direction][0]?.[0] ?? pipsById[state.spinner]?.[0];
+    const outer = inner === high ? low : high;
+    const matching = inner ?? low;
+    const placements = [0, -1, 1].map((bend): Tile => {
+      const [vx, vy] = bend ? [-dy * bend, dx * bend] : [dx, dy];
+      const offset = bend ? double ? -.5 : .5 : 0;
+      const reach = bend && double ? 1 : bend || double ? .5 : 1;
+      const vertical = double ? vx !== 0 : vy !== 0;
+      return {
+        x: x + dx * offset + vx * reach, y: y + dy * offset + vy * reach,
+        width: vertical ? 1 : 2, height: vertical ? 2 : 1,
+        pips: vx < 0 || vy < 0 ? [outer, matching] : [matching, outer],
+      };
+    });
+    tile = placements.find((p) => arrangement.tiles.every((other) =>
+      Math.abs(p.x - other.x) >= (p.width + other.width) / 2 ||
+      Math.abs(p.y - other.y) >= (p.height + other.height) / 2)) ?? placements[0];
+  }
+  const element = face(tile.pips, tile.height > tile.width);
+  element.classList.add('review-preview-tile');
+  positionTile(element, tile, width, height, left, top);
+  table.append(element);
+}
+
+export function renderBoard(root: HTMLElement, state: GameState, review = false) {
+  if (!review) reviewBoards.delete(root);
   if (!root.firstChild) {
     for (const className of ['tile-hand', 'tile-hand boneyard', 'table-viewport', 'tile-hand human-hand']) {
       const row = document.createElement('div');
@@ -162,7 +216,7 @@ export function renderBoard(root: HTMLElement, state: GameState) {
   showTiles(boneyard, 'Boneyard', Array<number>(state.boneyard).fill(-1));
   showTiles(human, `You${state.active === 0 ? '*' : ''} (${state.humanScore})`, state.humanHand, true, state.humanPoints);
 
-  const position = JSON.stringify([state.spinner, state.chains, state.lastPlayed]);
+  const position = JSON.stringify([state.spinner, state.chains, state.lastPlayed, review]);
   if (viewport.dataset.position === position) return;
   viewport.dataset.position = position;
   const table = document.createElement('div');
@@ -173,7 +227,7 @@ export function renderBoard(root: HTMLElement, state: GameState) {
   const narrow = matchMedia('(max-width: 36rem)').matches;
   const heightBudget = narrow ? .78 : .52;
   const arrangement = layout(state, (viewport.clientWidth - 2) / tileUnit,
-    Math.max(startingSize, window.innerHeight * heightBudget / tileUnit), narrow);
+    Math.max(startingSize, window.innerHeight * heightBudget / tileUnit), narrow, review);
   const width = arrangement?.width ?? startingSize;
   const height = arrangement?.height ?? startingSize;
   table.style.aspectRatio = `${width} / ${height}`;
@@ -188,10 +242,7 @@ export function renderBoard(root: HTMLElement, state: GameState) {
       const id = high * (high + 1) / 2 + Math.min(...tile.pips);
       if (index === 0 && state.spinner >= 0) element.classList.add('spinner-tile');
       else if (id === state.lastPlayed) element.classList.add('last-played-tile');
-      element.style.left = `${(tile.x - tile.width / 2 - left) / width * 100}%`;
-      element.style.top = `${(tile.y - tile.height / 2 - top) / height * 100}%`;
-      element.style.width = `${tile.width / width * 100}%`;
-      element.style.height = `${tile.height / height * 100}%`;
+      positionTile(element, tile, width, height, left, top);
       table.append(element);
     }
   }
@@ -210,4 +261,5 @@ export function renderBoard(root: HTMLElement, state: GameState) {
     table.append(target);
   });
   viewport.replaceChildren(table);
+  if (review) reviewBoards.set(root, { table, state, arrangement });
 }

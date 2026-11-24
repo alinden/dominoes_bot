@@ -1,7 +1,7 @@
-import type { GameState, Reply, Request } from './protocol';
+import type { GameOverview, GameState, Reply, Request, ReviewState } from './protocol';
 
 interface Engine {
-  cwrap(name: string, result: string | null, args: string[]): (...values: number[]) => unknown;
+  cwrap(name: string, result: string | null, args: string[]): (...values: (number | string)[]) => unknown;
   _malloc(size: number): number;
   _free(pointer: number): void;
   HEAPU8: Uint8Array;
@@ -39,8 +39,8 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
   const send = (reply: Reply) => self.postMessage(reply);
   try {
     let accepted = true;
-    if (data.type === 'start') {
-      const { settings, seed, engineUrl } = data;
+    if (data.type === 'start' || data.type === 'review-deep' || data.type === 'overview-scan') {
+      const { engineUrl } = data;
       if (!engine) {
         const { default: createEngine } = await import(/* @vite-ignore */ engineUrl);
         engine = await createEngine({
@@ -48,14 +48,59 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         }) as Engine;
       }
       if (!modelsLoaded) await loadModels(engine, engineUrl);
+      if (data.type === 'overview-scan') {
+        if (!engine.cwrap('load_review_history', 'number', ['string'])(data.history)) {
+          throw new Error('Could not load the game for analysis.');
+        }
+        const analyze = engine.cwrap('overview_decision', 'number', ['number']);
+        const state = engine.cwrap('review_state', 'string', []);
+        for (const index of data.decisions) {
+          if (!analyze(index)) throw new Error('Could not analyze a replay decision.');
+          send({ review: JSON.parse(String(state())) as ReviewState, index });
+        }
+        return;
+      }
+      if (data.type === 'review-deep') {
+        if (!engine.cwrap('analyze_review', 'number', ['string', 'number'])(data.history, data.index)) {
+          throw new Error('Could not reconstruct this turn for analysis.');
+        }
+        const json = engine.cwrap('review_state', 'string', [])();
+        send({ review: JSON.parse(String(json)) as ReviewState, index: data.index });
+        return;
+      }
+      const { settings, seed } = data;
       debug = data.debug;
       engine.cwrap('start_game', null, ['number', 'number', 'number'])(
         seed, Number(settings.strength === 'fast'), Number(debug),
       );
     } else {
       if (!engine) throw new Error('Start a game first.');
+      if (data.type === 'overview') {
+        const json = engine.cwrap('review_overview', 'string', [])();
+        const overview = JSON.parse(String(json)) as GameOverview;
+        const history = String(engine.cwrap('review_history', 'string', ['number'])(overview.count - 1));
+        send({ overview, history });
+        return;
+      }
+      if (data.type === 'review' || data.type === 'review-step') {
+        if (data.type === 'review') {
+          if (!engine.cwrap('open_review', 'number', ['number'])(data.index)) {
+            throw new Error('Could not open this replay turn.');
+          }
+        } else {
+          engine.cwrap('deepen_review', null, [])();
+        }
+        const json = engine.cwrap('review_state', 'string', [])();
+        const review = JSON.parse(String(json)) as ReviewState;
+        const history = review.done && review.canDeepen
+          ? String(engine.cwrap('review_history', 'string', ['number'])(data.index)) : undefined;
+        send({ review, index: data.index, history });
+        return;
+      }
       if (data.type === 'advance') engine.cwrap('advance_game', null, [])();
-      else accepted = Boolean(engine.cwrap('play_action', 'number', ['number', 'number'])(...data.action));
+      if (data.type === 'play') {
+        accepted = Boolean(engine.cwrap('play_action', 'number', ['number', 'number'])(...data.action));
+      }
     }
     const json = engine.cwrap('game_state', 'string', [])();
     if (debug) {
