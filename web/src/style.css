@@ -20,6 +20,45 @@ header, .series-bar, .dialog-actions {
 }
 header, .series-bar { justify-content: space-between; }
 .site-header { padding-bottom: .85rem; border-bottom: 1px solid var(--border); }
+#site-menu { position: relative; align-self: center; flex: none; }
+#site-menu summary {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: .4rem;
+  background: #26382c;
+  cursor: pointer;
+}
+#site-menu summary::-webkit-details-marker { display: none; }
+#site-menu summary:hover, #site-menu[open] summary { border-color: var(--accent); }
+.menu-icon {
+  display: grid;
+  gap: 3px;
+  width: 18px;
+}
+.menu-icon span {
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+}
+#site-menu nav {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + .35rem);
+  z-index: 4;
+  display: grid;
+  min-width: 9rem;
+  padding: .3rem;
+  border: 1px solid var(--border);
+  border-radius: .4rem;
+  background: var(--panel);
+  box-shadow: 0 .3rem .8rem #0006;
+}
+#site-menu nav button { border-color: transparent; background: transparent; text-align: start; }
+#site-menu nav button:hover { background: #26382c; }
 .brand { display: flex; align-items: center; gap: .75rem; min-width: 0; }
 .brand img { flex: none; border-radius: .8rem; border: 1px solid var(--border); }
 .brand p { margin: .25rem 0 0; color: var(--muted); font-size: .875rem; }
@@ -261,6 +300,12 @@ dialog {
   width: min(100% - 2rem, 30rem);
 }
 dialog::backdrop { background: #050907b8; }
+.history-table { width: 100%; border-collapse: collapse; }
+.history-table th, .history-table td { padding: .45rem .2rem; border-bottom: 1px solid var(--border); text-align: end; }
+.history-table th:first-child { text-align: start; }
+.history-table tbody th { font-weight: 500; }
+.help-list { line-height: 1.5; padding-inline-start: 1.15rem; }
+.help-list li + li { margin-top: .4rem; }
 dialog label { display: grid; gap: .3rem; font-size: .9375rem; }
 dialog fieldset {
   border: 1px solid var(--border);

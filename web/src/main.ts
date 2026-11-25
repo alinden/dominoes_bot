@@ -2,6 +2,7 @@ import './style.css';
 import { previewBoardMove, renderBoard } from './board-view';
 import { createBoardDrag } from './board-drag';
 import { createOverview } from './review-overview';
+import { readGameHistory, recordGameResult, strengths } from './game-history';
 import type { Action, GameState, Reply, Request, ReviewState, Settings } from './protocol';
 
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -41,6 +42,8 @@ let timer: number | undefined;
 let state: GameState | undefined;
 let wins = [0, 0];
 let game = 1;
+let gameRecorded = false;
+let hasPlayed = false;
 let busy = true;
 let reviewIndex: number | undefined;
 let renderedReviewIndex: number | undefined;
@@ -65,7 +68,18 @@ function send(message: Request) {
   worker.postMessage(message);
 }
 
+function hasUnfinishedGame() {
+  return hasPlayed && state !== undefined && state.winner < 0;
+}
+
+function confirmLeaving(event: BeforeUnloadEvent) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+
 function updateControls() {
+  if (hasUnfinishedGame()) window.addEventListener('beforeunload', confirmLeaving);
+  else window.removeEventListener('beforeunload', confirmLeaving);
   const disabled = busy || reviewIndex !== undefined;
   const actions = disabled ? [] : state?.actions ?? [];
   const action = actions.length === 1 ? actions[0] : undefined;
@@ -332,7 +346,11 @@ function receive(reply: Reply) {
     return;
   }
   state = reply.state;
-  if (state.winner >= 0 && !state.pendingInference) wins[state.winner]++;
+  if (state.winner >= 0 && !state.pendingInference && !gameRecorded) {
+    gameRecorded = true;
+    wins[state.winner]++;
+    recordGameResult(settings.strength, state.winner === 0);
+  }
   render(state);
 
   if (!reply.accepted) status.textContent = 'Illegal action.';
@@ -355,6 +373,8 @@ function startGame() {
   worker.onmessage = ({ data }: MessageEvent<Reply>) => receive(data);
   worker.onerror = () => receive({ error: 'The browser worker could not start.' });
   state = undefined;
+  gameRecorded = false;
+  hasPlayed = false;
   reviewPending = false;
   overviewPending = overviewLoaded = false;
   overviewWorker?.terminate();
@@ -366,12 +386,13 @@ function startGame() {
   boardView.replaceChildren();
   notice.textContent = '';
   next.hidden = true;
-  status.textContent = 'Loading the local engine…';
+  status.textContent = 'Loading...';
   send({ type: 'start', settings, engineUrl, debug, seed: crypto.getRandomValues(new Uint32Array(1))[0] });
 }
 
 function submitAction(action: Action) {
   if (busy || reviewIndex !== undefined) return;
+  hasPlayed = true;
   send({ type: 'play', action });
 }
 
@@ -382,14 +403,55 @@ function readSettings(): Settings {
   };
 }
 
+const menu = get<HTMLDetailsElement>('site-menu');
+const menuToggle = menu.querySelector('summary')!;
+const historyDialog = get<HTMLDialogElement>('history');
+const helpDialog = get<HTMLDialogElement>('help');
+function openMenuDialog(target: HTMLDialogElement) {
+  menu.open = false;
+  target.showModal();
+}
+document.addEventListener('click', (event) => {
+  if (!event.composedPath().includes(menu)) menu.open = false;
+});
+menu.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && menu.open) {
+    menu.open = false;
+    menuToggle.focus();
+  }
+});
+for (const target of [dialog, historyDialog, helpDialog]) {
+  target.addEventListener('close', () => menuToggle.focus());
+  const isBackdrop = (event: MouseEvent) => {
+    if (event.target !== target) return false;
+    const { left, right, top, bottom } = target.getBoundingClientRect();
+    return event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom;
+  };
+  let startedOutside = false;
+  target.addEventListener('pointerdown', (event) => { startedOutside = isBackdrop(event); });
+  target.addEventListener('click', (event) => {
+    if (startedOutside && isBackdrop(event)) target.close();
+    startedOutside = false;
+  });
+}
+get('history-button').onclick = () => {
+  const totals = readGameHistory();
+  for (const strength of strengths) {
+    get(`${strength}-wins`).textContent = String(totals[strength].wins);
+    get(`${strength}-losses`).textContent = String(totals[strength].losses);
+  }
+  openMenuDialog(historyDialog);
+};
+get('help-button').onclick = () => openMenuDialog(helpDialog);
 get('settings-button').onclick = () => {
   strengthInput.value = settings.strength;
   bestOfInput.value = String(settings.bestOf);
-  dialog.showModal();
+  openMenuDialog(dialog);
 };
 get('close-settings').onclick = () => dialog.close();
 settingsForm.onsubmit = (event) => {
   event.preventDefault();
+  if (hasUnfinishedGame() && !window.confirm('End this game and start a new series?')) return;
   settings = readSettings();
   wins = [0, 0];
   game = 1;

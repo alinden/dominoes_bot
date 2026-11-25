@@ -45,7 +45,7 @@ export function createOverview(panel: HTMLElement, jump: (index: number) => void
       { color: '#ffd54f', scores: rounds.map((round) => round.human), dash: [] },
       { color: '#4db6ac', scores: rounds.map((round) => round.bonefish), dash: [5, 3] },
     ];
-    for (const { color, scores, dash } of series) {
+    for (const [seat, { color, scores, dash }] of series.entries()) {
       const points = [0, ...scores];
       ctx.strokeStyle = ctx.fillStyle = color;
       ctx.lineWidth = 2;
@@ -55,11 +55,29 @@ export function createOverview(panel: HTMLElement, jump: (index: number) => void
       points.slice(1).forEach((score, index) => ctx.lineTo(x(index + 1), y(score)));
       ctx.stroke();
       points.forEach((score, index) => {
+        if (rounds[index - 1]?.outcome === seat) return;
         ctx.beginPath();
         ctx.arc(x(index), y(score), 5, 0, Math.PI * 2);
         ctx.fill();
       });
     }
+    // Draw stars after both lines so a star stays visible when scores coincide.
+    rounds.forEach((round, index) => {
+      if (round.outcome < 0) return;
+      const { color, scores } = series[round.outcome];
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      for (let point = 0; point < 10; point++) {
+        const angle = point * Math.PI / 5 - Math.PI / 2;
+        const radius = point % 2 === 0 ? 9 : 4;
+        const px = x(index + 1) + radius * Math.cos(angle);
+        const py = y(scores[index]) + radius * Math.sin(angle);
+        if (point === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+    });
     const occupied: { x: number; y: number }[] = [];
     const scorePoints = rounds.flatMap((round, index) => {
       const scores = Math.abs(y(round.human) - y(round.bonefish)) < 20
@@ -104,8 +122,11 @@ export function createOverview(panel: HTMLElement, jump: (index: number) => void
     get('overview-mistake-markers').replaceChildren(...markers);
   }
 
-  const describeRound = (round: GameOverview['rounds'][number], index: number) =>
-    `Round ${index} · You ${round.human} / Bonefish ${round.bonefish}`;
+  const describeRound = (round: GameOverview['rounds'][number], index: number) => {
+    const outcome = round.outcome === 0 ? 'You got dominoes'
+      : round.outcome === 1 ? 'Bonefish got dominoes' : 'Locked round';
+    return `Round ${index} · You ${round.human} / Bonefish ${round.bonefish} · ${outcome}`;
+  };
   new ResizeObserver(drawChart).observe(canvas);
 
   function link(label: string, turn: number) {
@@ -140,8 +161,8 @@ export function createOverview(panel: HTMLElement, jump: (index: number) => void
     const count = (result: OverviewDecision['result']) =>
       [...results.values()].filter((item) => item.result === result).length;
     const stats = [
-      ['Best move', count('best')],
-      ['Reasonable move', count('reasonable')],
+      ['Best', count('best')],
+      ['Good', count('reasonable')],
       ['Mistake', count('mistake')],
       ['Blunder', count('blunder')],
       ['Uncertain', count('uncertain')],
