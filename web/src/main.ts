@@ -407,6 +407,7 @@ const menu = get<HTMLDetailsElement>('site-menu');
 const menuToggle = menu.querySelector('summary')!;
 const historyDialog = get<HTMLDialogElement>('history');
 const helpDialog = get<HTMLDialogElement>('help');
+const aboutDialog = get<HTMLDialogElement>('about');
 function openMenuDialog(target: HTMLDialogElement) {
   menu.open = false;
   target.showModal();
@@ -420,7 +421,7 @@ menu.addEventListener('keydown', (event) => {
     menuToggle.focus();
   }
 });
-for (const target of [dialog, historyDialog, helpDialog]) {
+for (const target of [dialog, historyDialog, helpDialog, aboutDialog]) {
   target.addEventListener('close', () => menuToggle.focus());
   const isBackdrop = (event: MouseEvent) => {
     if (event.target !== target) return false;
@@ -443,6 +444,7 @@ get('history-button').onclick = () => {
   openMenuDialog(historyDialog);
 };
 get('help-button').onclick = () => openMenuDialog(helpDialog);
+get('about-button').onclick = () => openMenuDialog(aboutDialog);
 get('settings-button').onclick = () => {
   strengthInput.value = settings.strength;
   bestOfInput.value = String(settings.bestOf);

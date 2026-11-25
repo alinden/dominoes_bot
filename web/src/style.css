@@ -305,6 +305,7 @@ dialog::backdrop { background: #050907b8; }
 .history-table th:first-child { text-align: start; }
 .history-table tbody th { font-weight: 500; }
 .help-list { line-height: 1.5; padding-inline-start: 1.15rem; }
+#about p { color: inherit; font-size: inherit; line-height: 1.5; }
 .help-list li + li { margin-top: .4rem; }
 dialog label { display: grid; gap: .3rem; font-size: .9375rem; }
 dialog fieldset {
