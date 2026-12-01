@@ -88,22 +88,52 @@ move ordering and evaluation.
 
 ## Build, test, and experiment
 
-### Run the terminal versions
+### Play in the terminal
 
-From the repository root, build C++ with a C++20 compiler and CMake.
+If you have a terminal release archive for your platform, extract it and
+run `bin/bonefish-dominoes --fast` from the extracted directory. The archive bundles
+the matching model weights and win-probability table for offline play.
+
+To build from source, install CMake and a C++20 compiler. From the repo root:
 
 ```sh
-cmake -S cpp -B cpp/build/debug -DCMAKE_BUILD_TYPE=Debug
-cmake --build cpp/build/debug
-ctest --test-dir cpp/build/debug --output-on-failure
-./cpp/build/debug/dominoes
+cmake -S cpp -B cpp/build/release -DCMAKE_BUILD_TYPE=Release
+cmake --build cpp/build/release --parallel
+ctest --test-dir cpp/build/release --output-on-failure
+mkdir -p web/public/engine
+for asset in opening.weights specialist.weights late.weights win-probability.txt; do
+  curl -fsSL "https://bonefishdominoes.com/engine/$asset" \
+    -o "web/public/engine/$asset"
+done
+./cpp/build/release/bonefish-dominoes --fast
 ```
 
-The terminal defaults to a greedy opponent. Use `--search` for lookahead,
-`--depth N` and `--workers N` to tune it, and `--bayes` for hand weighting.
-To record a trace, add `--log-decisions target/cpp-decisions.log`. The log
-includes the real opponent hand for diagnostics. Type `h` in the game for
-terminal commands.
+`--fast`, `--full-strength`, and `--easy` share the browser's neural
+models, win-probability scoring, inference, and search presets. The
+terminal shows moves as soon as search finishes. Use `--model-dir DIR`
+to select another model bundle, or `--workers N` to run native search
+with more than one worker. Type `h` for controls.
+
+The no-argument game uses greedy play without model files. `--search`,
+`--depth N`, and `--bayes` select the original terminal search modes.
+To record a trace, add `--log-decisions target/cpp-decisions.log`. The
+log includes the real opponent hand for diagnostics.
+
+### Install or package the terminal game
+
+After building and downloading the model files, install to a user-owned prefix
+or create a relocatable archive for the current build platform:
+
+```sh
+cmake --install cpp/build/release --prefix "$HOME/.local"
+cpack --config cpp/build/release/CPackConfig.cmake -B target/terminal-release
+```
+
+The archive contains `bin/bonefish-dominoes` and its model bundle under
+`share/dominoes`. To package a specific bundle instead of the browser
+assets, configure CMake with `-DDOMINOES_MODEL_DIR=/path/to/models`.
+
+### Play the Scala version
 
 For Scala, install sbt and run:
 

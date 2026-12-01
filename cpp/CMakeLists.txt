@@ -22,9 +22,12 @@ add_library(dominoes_greedy src/greedy.cpp)
 target_link_libraries(dominoes_greedy PUBLIC dominoes_engine)
 add_library(dominoes_search src/search.cpp src/hand_candidates.cpp src/decision_log.cpp)
 target_link_libraries(dominoes_search PUBLIC dominoes_engine)
+add_library(dominoes_play src/computer_player.cpp)
+target_link_libraries(dominoes_play PUBLIC dominoes_greedy dominoes_search)
+set_target_properties(dominoes_play PROPERTIES CXX_EXTENSIONS OFF)
 if(EMSCRIPTEN)
     add_executable(dominoes_web src/browser.cpp)
-    target_link_libraries(dominoes_web PRIVATE dominoes_greedy dominoes_search)
+    target_link_libraries(dominoes_web PRIVATE dominoes_play)
     target_link_options(dominoes_web PRIVATE
         -fexceptions --no-entry
         -sMODULARIZE=1 -sEXPORT_ES6=1 -sENVIRONMENT=web,worker
@@ -35,10 +38,31 @@ if(EMSCRIPTEN)
 endif()
 target_link_libraries(dominoes_search PRIVATE Threads::Threads)
 add_executable(dominoes src/terminal.cpp)
-target_link_libraries(dominoes PRIVATE dominoes_greedy dominoes_search)
+set_target_properties(dominoes PROPERTIES OUTPUT_NAME bonefish-dominoes)
+target_link_libraries(dominoes PRIVATE dominoes_play)
 add_executable(dominoes_match_bot src/match_bot.cpp)
 target_link_libraries(dominoes_match_bot PRIVATE dominoes_greedy dominoes_search)
 set_target_properties(dominoes_greedy dominoes_search dominoes dominoes_match_bot PROPERTIES CXX_EXTENSIONS OFF)
+
+include(GNUInstallDirs)
+set(DOMINOES_MODEL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../web/public/engine" CACHE PATH
+    "Directory containing the three play models and win-probability table")
+file(RELATIVE_PATH DOMINOES_INSTALLED_MODEL_DIR
+    "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_DATADIR}/dominoes")
+target_compile_definitions(dominoes PRIVATE
+    DOMINOES_MODEL_DIR="${DOMINOES_MODEL_DIR}"
+    DOMINOES_INSTALLED_MODEL_DIR="${DOMINOES_INSTALLED_MODEL_DIR}")
+install(TARGETS dominoes RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+foreach(asset IN ITEMS opening.weights specialist.weights late.weights win-probability.txt)
+    install(FILES "${DOMINOES_MODEL_DIR}/${asset}"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/dominoes")
+endforeach()
+
+string(TOLOWER "${CMAKE_SYSTEM_NAME}" package_platform)
+set(CPACK_GENERATOR TGZ)
+set(CPACK_PACKAGE_NAME bonefish-dominoes)
+set(CPACK_PACKAGE_FILE_NAME "bonefish-dominoes-${package_platform}-${CMAKE_SYSTEM_PROCESSOR}")
+include(CPack)
 
 include(CTest)
 if(BUILD_TESTING)
