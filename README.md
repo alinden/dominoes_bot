@@ -23,12 +23,16 @@ In the browser, it downweights a hand only when a shallow neural search and a
 deeper check with fresh samples both favor the same alternative by more than
 0.15 on the engine's −1 to +1 value scale. The smaller of those gaps sets
 the penalty, from no reduction at 0.15 to a multiplier of 0.10 at 0.60.
-If inference runs out of time, it
-keeps the hard evidence and skips the reweighting for that turn.
+If inference runs out of time, it keeps the hard evidence and skips
+reweighting for that move.
 Once inference first completes in a round, later turns use any remaining
 budget to revisit skipped moves, newest first. The browser can rewind past
 a single forced draw followed by a play because that play reveals the
 drawn tile. It stops where a draw sequence leaves a tile unidentified.
+When moves remain pending, the browser also checks them against the sampled
+hands for its next action. Those temporary weights affect that search's
+expected values. The persistent hand distribution and backlog are kept for
+regular inference.
 
 ### Search sampled futures
 
@@ -54,8 +58,9 @@ labels come from search through round settlement under sampled hidden tiles.
 
 During play, the networks order promising moves so search can find useful
 bounds sooner. They also estimate the value of a position when search reaches
-its depth limit. If a branch reaches round settlement, the engine scores the
-settled position directly.
+its depth limit. At round settlement, the browser looks up the estimated
+probability of winning the game from the settled scores and the next opening
+rule. Game review uses the same win-probability scale.
 
 ## Architecture
 
