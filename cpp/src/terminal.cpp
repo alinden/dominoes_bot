@@ -1,3 +1,4 @@
+#include "dominoes/computer_player.hpp"
 #include "dominoes/decision_log.hpp"
 #include "dominoes/greedy.hpp"
 #include "dominoes/hand_candidates.hpp"
@@ -6,6 +7,8 @@
 #include <charconv>
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -201,15 +204,69 @@ Action choose_bot_action(const Game& game, const std::optional<HandCandidates>& 
     return choose_greedy_action(game, random).value();
 }
 
+constexpr std::array model_files{"opening.weights", "specialist.weights", "late.weights", "win-probability.txt"};
+
+std::filesystem::path executable_path(const char* argv0) {
+    std::filesystem::path path(argv0);
+    std::error_code error;
+    if (path.has_parent_path()) return std::filesystem::weakly_canonical(path, error);
+    if (const char* environment_path = std::getenv("PATH")) {
+#ifdef _WIN32
+        constexpr char separator = ';';
+#else
+        constexpr char separator = ':';
+#endif
+        std::istringstream paths(environment_path);
+        for (std::string directory; std::getline(paths, directory, separator);) {
+            auto candidate = std::filesystem::path(directory) / path;
+            if (std::filesystem::is_regular_file(candidate, error)) {
+                return std::filesystem::weakly_canonical(candidate, error);
+            }
+        }
+    }
+    return path;
+}
+
+std::filesystem::path find_models(const char* argv0) {
+    const auto installed = executable_path(argv0).parent_path() / DOMINOES_INSTALLED_MODEL_DIR;
+    const auto has_models = [](const auto& directory) {
+        return std::ranges::all_of(model_files, [&](const char* name) {
+            return std::filesystem::is_regular_file(directory / name);
+        });
+    };
+    if (has_models(installed)) return installed;
+    if (has_models(std::filesystem::path(DOMINOES_MODEL_DIR))) return DOMINOES_MODEL_DIR;
+    throw std::runtime_error("Model assets missing. Use --model-dir DIR or see the terminal setup in README.md.");
+}
+
 int play_match(bool show_bot_hand, bool use_search, int depth, std::size_t workers,
-               int inference_seconds, std::ostream* decision_log) {
+               int inference_seconds, std::ostream* decision_log,
+               std::optional<Strength> strength, const std::filesystem::path& model_dir) {
     Game game;
-    std::mt19937 random(std::random_device{}());
+    const unsigned seed = std::random_device{}();
+    std::mt19937 random(seed);
     std::mt19937 inference_random(std::random_device{}());
     std::optional<HandCandidates> candidates;
+    std::optional<NeuralSearch> models;
+    std::optional<WinProbability> table;
+    std::optional<ComputerPlayer> neural;
+    if (strength) {
+        for (const auto* name : model_files) {
+            if (!std::filesystem::is_regular_file(model_dir / name)) {
+                throw std::runtime_error("Missing model asset: " + (model_dir / name).string());
+            }
+        }
+        models.emplace(NeuralSearch{ValueOrder((model_dir / model_files[0]).string().c_str()),
+                                    ValueOrder((model_dir / model_files[1]).string().c_str()),
+                                    ValueOrder((model_dir / model_files[2]).string().c_str())});
+        table.emplace((model_dir / model_files[3]).string().c_str());
+        neural.emplace(game, random, seed, *strength, *models, *table, decision_log, workers);
+    }
     const auto finish_turn = [&](const TurnResult& result) {
         announce(result);
-        if (candidates) {
+        if (neural) {
+            neural->observe(result);
+        } else if (candidates) {
             candidates->observe(game, result);
         }
     };
@@ -222,7 +279,8 @@ int play_match(bool show_bot_hand, bool use_search, int depth, std::size_t worke
             if (!game.deal(tiles)) {
                 throw std::logic_error("engine rejected a complete deal");
             }
-            if (use_search) {
+            if (neural) neural->start_round();
+            else if (use_search) {
                 candidates.emplace(Seat::second, game.player(Seat::second).hand,
                                    game.player(Seat::first).hand.size(), inference_seconds > 0);
             }
@@ -238,12 +296,16 @@ int play_match(bool show_bot_hand, bool use_search, int depth, std::size_t worke
             print_board(game, show_bot_hand);
             if (game.active_seat() == Seat::first) {
                 std::optional<Game> before;
-                if (inference_seconds > 0) before = game;
+                if (neural || inference_seconds > 0) before = game;
                 const auto result = play_human(game);
                 if (!result) {
                     return 0;
                 }
-                if (before && candidates) {
+                if (neural) {
+                    announce(*result);
+                    if (!std::holds_alternative<Move>(result->action)) before.reset();
+                    neural->observe(*result, std::move(before));
+                } else if (before && candidates) {
                     announce(*result);
                     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(inference_seconds);
                     const auto evidence = candidates->observe_with_inference(
@@ -253,13 +315,20 @@ int play_match(bool show_bot_hand, bool use_search, int depth, std::size_t worke
                     finish_turn(*result);
                 }
             } else {
-                show_robot_thinking();
-                if (decision_log) {
+                if (neural) {
+                    if (neural->needs_inference()) {
+                        std::cout << "Thinking about what you might have…" << std::endl;
+                        neural->infer();
+                    }
+                    std::cout << "Thinking..." << std::endl;
+                } else show_robot_thinking();
+                if (decision_log && !neural) {
                     *decision_log << "ROBOT TURN (human " << game.player(Seat::first).score
                                   << ", robot " << game.player(Seat::second).score << ")\n";
                     if (candidates) candidates->log_estimates(*decision_log, game.player(Seat::first).hand);
                 }
-                const auto action = choose_bot_action(game, candidates, depth, workers, random, decision_log);
+                const auto action = neural ? neural->choose()
+                    : choose_bot_action(game, candidates, depth, workers, random, decision_log);
                 if (decision_log) {
                     *decision_log << "FINAL DECISION: ";
                     log_action(*decision_log, action);
@@ -286,15 +355,31 @@ int main(int argc, char* argv[]) {
     int workers = 1;
     int inference_seconds = 0;
     const char* decision_log_path = nullptr;
+    const char* model_dir = nullptr;
+    std::optional<Strength> strength;
+    bool legacy_options = false;
     for (int i = 1; i < argc; ++i) {
         const std::string_view argument = argv[i];
         if (argument == "--show-bot-hand") {
             show_bot_hand = true;
+        } else if (argument == "--fast" || argument == "--full-strength" || argument == "--easy") {
+            if (strength) {
+                std::cerr << "Choose one strength preset.\n";
+                return 1;
+            }
+            strength = argument == "--fast" ? Strength::fast
+                     : argument == "--easy" ? Strength::easy : Strength::full;
+        } else if (argument == "--model-dir") {
+            if (i + 1 == argc || std::string_view(argv[i + 1]).starts_with("--")) {
+                std::cerr << "--model-dir requires a directory path.\n";
+                return 1;
+            }
+            model_dir = argv[++i];
         } else if (argument == "--search") {
-            use_search = true;
+            legacy_options = use_search = true;
         } else if (argument == "--bayes") {
             if (inference_seconds == 0) inference_seconds = 15;
-            use_search = true;
+            legacy_options = use_search = true;
         } else if (argument == "--depth" || argument == "--workers" ||
                    argument == "--inference-time-seconds") {
             const std::string_view value = i + 1 < argc ? argv[++i] : "";
@@ -307,6 +392,7 @@ int main(int argc, char* argv[]) {
                 return 1;
             }
             use_search = true;
+            if (argument != "--workers") legacy_options = true;
         } else if (argument == "--log-decisions") {
             if (i + 1 == argc || std::string_view(argv[i + 1]).starts_with("--")) {
                 std::cerr << "--log-decisions requires a file path.\n";
@@ -314,8 +400,10 @@ int main(int argc, char* argv[]) {
             }
             decision_log_path = argv[++i];
         } else if (argument == "--help" || argument == "-h") {
-            std::cout << "Usage: dominoes [--search] [--depth N] [--workers N] [--bayes]\n"
+            std::cout << "Usage: bonefish-dominoes [--fast | --full-strength | --easy] [--model-dir DIR]\n"
+                         "                [--search] [--depth N] [--workers N] [--bayes]\n"
                          "                [--inference-time-seconds N] [--show-bot-hand] [--log-decisions FILE]\n"
+                         "Strength presets use the same neural engine as the browser.\n"
                          "--depth N enables search and sets its depth (default: 3).\n"
                          "--workers N enables search and sets its worker limit (default: 1).\n"
                          "--bayes enables inference with a 15-second budget per observed play.\n";
@@ -325,6 +413,11 @@ int main(int argc, char* argv[]) {
             return 1;
         }
     }
+    if (model_dir && !strength) strength = Strength::fast;
+    if (strength && legacy_options) {
+        std::cerr << "The strength presets set depth and inference. Use --workers to tune native search.\n";
+        return 1;
+    }
     std::ofstream decision_log;
     if (decision_log_path) {
         decision_log.open(decision_log_path);
@@ -333,6 +426,13 @@ int main(int argc, char* argv[]) {
             return 1;
         }
     }
-    return play_match(show_bot_hand, use_search, depth, static_cast<std::size_t>(workers), inference_seconds,
-                      decision_log_path ? &decision_log : nullptr);
+    try {
+        const auto directory = strength ? (model_dir ? std::filesystem::path(model_dir) : find_models(argv[0]))
+                                        : std::filesystem::path{};
+        return play_match(show_bot_hand, use_search, depth, static_cast<std::size_t>(workers), inference_seconds,
+                          decision_log_path ? &decision_log : nullptr, strength, directory);
+    } catch (const std::exception& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
 }
