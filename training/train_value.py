@@ -184,7 +184,7 @@ def main():
     parser.add_argument("labels", type=Path)
     parser.add_argument("output", type=Path)
     architecture_options = tuple(f"{depth}x{units}" for units in (32, 128) for depth in range(1, 5))
-    extra_architectures = ("2x64", "2x256")
+    extra_architectures = ("2x64", "3x64", "2x256")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--sweep", action="store_true", help="compare 1–4 hidden layers at 32 and 128 units")
     selection.add_argument("--architectures", nargs="+", choices=architecture_options + extra_architectures,

@@ -26,8 +26,8 @@ struct NeuralSearch {
         return result;
     }
 
-    static int max_depth(const Game& position) {
-        return position.board().size() < 6 ? 15 : settlement_depth(position);
+    static int max_depth(const Game& position, int opening_depth = 15) {
+        return position.board().size() < 6 ? opening_depth : settlement_depth(position);
     }
 };
 

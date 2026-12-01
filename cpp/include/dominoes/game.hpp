@@ -46,6 +46,10 @@ struct TurnResult {
 
 class Game {
 public:
+    Game() = default;
+    // A missing opener uses the highest double on the next deal.
+    Game(int first_score, int second_score, std::optional<Seat> next_opener);
+
     Phase phase() const { return phase_; }
     std::optional<Seat> active_seat() const;
     std::optional<Seat> winner() const;

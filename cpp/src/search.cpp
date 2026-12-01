@@ -67,6 +67,7 @@ struct SearchPass {
     bool guaranteed_settlement = false;
     std::size_t leaf_tiles = 0;
     const MoveOrder* leaf_value = nullptr;
+    const RoundValue* round_value = nullptr;
 
     bool may_prune() const { return guaranteed_settlement || reached_cutoff; }
 
@@ -79,6 +80,11 @@ struct SearchPass {
         if (!leaf_value) return evaluate_position(game, perspective);
         const double value = (*leaf_value)(game, mover);
         return mover == perspective ? value : -value;
+    }
+
+    double evaluate_round(const Game& game, Seat perspective, const RoundResult& round) const {
+        return round_value ? (*round_value)(game, perspective, round)
+                           : evaluate_position(game, perspective, round);
     }
 
     const MoveOrder* order_for(const Game& game) const {
@@ -122,7 +128,7 @@ double score_no_draws(const Game& game, Seat perspective, int remaining, double 
         pass.check_deadline();
         double score;
         if (round) {
-            score = evaluate_position(next, perspective, round);
+            score = pass.evaluate_round(next, perspective, *round);
         } else if (remaining == 1 || pass.at_leaf(next)) {
             score = pass.evaluate_leaf(next, game.active_seat().value(), perspective);
         } else {
@@ -157,7 +163,7 @@ double score_no_draws(const Game& game, Seat perspective, int remaining, double 
             pass.check_deadline();
             Game next = game;
             const auto round = next.apply(action).value().round;
-            const auto priority = round ? evaluate_position(next, mover, round) : (*order)(next, mover);
+            const auto priority = round ? pass.evaluate_round(next, mover, *round) : (*order)(next, mover);
             children.push_back({std::move(next), round, priority});
         }
         std::ranges::stable_sort(children, std::ranges::greater{}, &Child::priority);
@@ -199,7 +205,7 @@ double score_continuation(const Outcomes& outcomes, Seat perspective, int remain
             pass.check_deadline();
             auto child = game;
             const auto round = child.apply(action).value().round;
-            ranked.emplace_back(action, round ? evaluate_position(child, mover, round) : (*order)(child, mover));
+            ranked.emplace_back(action, round ? pass.evaluate_round(child, mover, *round) : (*order)(child, mover));
         }
         std::ranges::stable_sort(ranked, std::ranges::greater{}, &std::pair<Action, double>::second);
         for (std::size_t i = 0; i < actions.size(); ++i) actions[i] = std::move(ranked[i].first);
@@ -325,7 +331,7 @@ double score_action(const Outcomes& outcomes, const Action& action, Seat perspec
     Outcomes next = outcomes;
     const auto result = next.front().game.apply(action).value();
     if (result.round) {
-        return evaluate_position(next.front().game, perspective, result.round);
+        return pass.evaluate_round(next.front().game, perspective, *result.round);
     }
     if (remaining == 0 || pass.at_leaf(next.front().game)) {
         return pass.evaluate_leaf(next.front().game, outcomes.front().game.active_seat().value(), perspective);
@@ -498,6 +504,7 @@ SearchPass configured_pass(std::optional<std::chrono::steady_clock::time_point> 
     pass.guaranteed_settlement = guaranteed_settlement;
     pass.leaf_tiles = options.leaf_tiles;
     if (options.leaf_value) pass.leaf_value = &options.leaf_value;
+    if (options.round_value) pass.round_value = &options.round_value;
     return pass;
 }
 
@@ -569,9 +576,15 @@ TimedSearchResult search_to_round_end(
 std::vector<TimedSearchResult> search_hands_to_round_end(
     const Game& position, Seat perspective, std::span<const std::vector<SearchSample>> hand_samples,
     std::chrono::steady_clock::time_point deadline, std::size_t workers, const SettlementSearchOptions& options) {
+    return search_hands_at_depth(position, perspective, settlement_depth(position),
+                                 hand_samples, deadline, workers, options);
+}
+
+std::vector<TimedSearchResult> search_hands_at_depth(
+    const Game& position, Seat perspective, int depth, std::span<const std::vector<SearchSample>> hand_samples,
+    std::chrono::steady_clock::time_point deadline, std::size_t workers, const SettlementSearchOptions& options) {
     if (workers == 0 || hand_samples.empty()) throw std::invalid_argument("hand batch requires workers and samples");
-    const auto depth = settlement_depth(position);
-    const auto pass = configured_pass(deadline, options, true);
+    const auto pass = configured_pass(deadline, options, depth >= settlement_depth(position));
     try {
         std::vector<Outcomes> groups;
         groups.reserve(hand_samples.size());

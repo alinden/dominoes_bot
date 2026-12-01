@@ -39,6 +39,7 @@ std::vector<ScoredAction> score_fixed_actions(const Game& scenario, Seat perspec
 
 // Ranks child positions from the mover's perspective.
 using MoveOrder = std::function<double(const Game&, Seat)>;
+using RoundValue = std::function<double(const Game&, Seat, const RoundResult&)>;
 
 struct OrderingPhase {
     MoveOrder order;
@@ -59,6 +60,7 @@ struct SettlementSearchOptions {
     // Zero uses the evaluator only at the depth limit.
     std::size_t leaf_tiles = 0;
     MoveOrder leaf_value{};
+    RoundValue round_value{};
 };
 
 int settlement_depth(const Game& position);
@@ -84,6 +86,13 @@ TimedSearchResult search_to_round_end(
 // legal move order. A timeout discards the whole batch and returns no results.
 std::vector<TimedSearchResult> search_hands_to_round_end(
     const Game& position, Seat perspective, std::span<const std::vector<SearchSample>> hand_samples,
+    std::chrono::steady_clock::time_point deadline, std::size_t workers,
+    const SettlementSearchOptions& options = {});
+
+// A single fixed-depth pass using the same shared queue and timeout behavior.
+std::vector<TimedSearchResult> search_hands_at_depth(
+    const Game& position, Seat perspective, int depth,
+    std::span<const std::vector<SearchSample>> hand_samples,
     std::chrono::steady_clock::time_point deadline, std::size_t workers,
     const SettlementSearchOptions& options = {});
 
