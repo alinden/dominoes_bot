@@ -29,8 +29,8 @@ repo_git=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)
 command -v emcmake >/dev/null || fail "Activate your Emscripten SDK (source emsdk_env.sh), then retry."
 
 engine="$repo/web/public/engine"
-for weights in opening specialist late; do
-    [[ -s "$engine/$weights.weights" ]] || fail "Missing $engine/$weights.weights. See README.md."
+for asset in opening.weights specialist.weights late.weights win-probability.txt; do
+    [[ -s "$engine/$asset" ]] || fail "Missing $engine/$asset. See README.md."
 done
 
 emcmake cmake -S "$repo/cpp" -B "$repo/cpp/build/web" -DCMAKE_BUILD_TYPE=Release

@@ -1,4 +1,5 @@
 import type { GameOverview, OverviewDecision } from './protocol';
+import { roundEndFrame } from './protocol';
 
 export function createOverview(panel: HTMLElement, jump: (index: number) => void) {
   const get = <T extends HTMLElement>(id: string) => panel.querySelector<T>(`#${id}`)!;
@@ -7,6 +8,7 @@ export function createOverview(panel: HTMLElement, jump: (index: number) => void
   let overview: GameOverview | undefined;
   const results = new Map<number, OverviewDecision>();
   let displayedMistakes = '';
+  let rechecksRemaining = 0;
 
   function drawChart() {
     if (!overview || !canvas.clientWidth) return;
@@ -85,7 +87,7 @@ export function createOverview(panel: HTMLElement, jump: (index: number) => void
       return scores.map((score) => {
         const point = { x: x(index + 1), y: y(score) };
         occupied.push(point);
-        return marker('', describeRound(round, index + 1), round.turn, point.x, point.y);
+        return marker('', describeRound(round, index + 1), roundEndFrame(round.turn), point.x, point.y);
       });
     });
     get('overview-score-points').replaceChildren(...scorePoints);
@@ -167,8 +169,9 @@ export function createOverview(panel: HTMLElement, jump: (index: number) => void
       ['Blunder', count('blunder')],
       ['Uncertain', count('uncertain')],
     ] as const;
-    get('overview-progress').textContent = error ??
-      `${results.size} of ${overview.decisions.length} decisions analyzed`;
+    const progress = `${results.size} of ${overview.decisions.length} decisions analyzed`;
+    get('overview-progress').textContent = error ?? (rechecksRemaining
+      ? `${progress} · Rechecking ${rechecksRemaining} uncertain` : progress);
     get('overview-stats').replaceChildren(...stats.flatMap(([label, number]) => {
       if (label === 'Uncertain' && number === 0) return [];
       const term = document.createElement('dt');
@@ -206,6 +209,7 @@ export function createOverview(panel: HTMLElement, jump: (index: number) => void
       overview = data;
       results.clear();
       displayedMistakes = '';
+      rechecksRemaining = 0;
       get('overview-content').hidden = false;
       get('overview-loading').textContent = '';
       const count = (outcome: number) => data.rounds.filter((round) => round.outcome === outcome).length;
@@ -221,7 +225,12 @@ export function createOverview(panel: HTMLElement, jump: (index: number) => void
       results.set(decision.turn, decision);
       renderDecisions();
     },
+    rechecking(remaining: number) {
+      rechecksRemaining = remaining;
+      renderDecisions();
+    },
     error(message: string) {
+      rechecksRemaining = 0;
       renderDecisions(message);
     },
   };

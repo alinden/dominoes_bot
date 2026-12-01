@@ -202,6 +202,11 @@ pre { font: inherit; margin: 0; overflow-x: auto; }
   text-decoration: underline;
   text-underline-offset: .15em;
 }
+.review-win-chance {
+  margin-inline-start: .35rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 #review-moves strong { color: #ffd54f; }
 #review-moves .review-divider {
   border-top: 1px solid var(--border);
@@ -220,7 +225,18 @@ dialog p { color: var(--muted); margin: .5rem 0; font-size: .875rem; }
   gap: .28rem;
 }
 .tile-hand strong { margin-right: .4rem; }
-.score-gain { color: var(--accent); }
+.score-gain {
+  color: var(--accent);
+  animation: score-pulse 480ms ease-out;
+}
+.replay-score-gain { animation: none; }
+@keyframes score-pulse {
+  from { color: #fff4c2; text-shadow: 0 0 .6rem var(--accent); }
+  to { color: var(--accent); text-shadow: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .score-gain { animation: none; }
+}
 .tile-hand .domino { width: 2.4rem; height: 1.2rem; }
 .human-hand .domino { width: calc(2 * var(--tile-unit)); height: var(--tile-unit); }
 .human-hand .forced-action { margin-inline-start: auto; align-self: flex-end; }
@@ -322,7 +338,7 @@ dialog fieldset {
   background: #0e1711;
   border-radius: .45rem;
 }
-.series-length-toggle { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.series-length-toggle, .strength-setting .radio-toggle { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .radio-toggle label { position: relative; }
 .radio-toggle input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
 .radio-toggle span {

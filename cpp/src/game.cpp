@@ -51,6 +51,15 @@ std::array<bool, directions.size()> canonical_directions(const Board& board) {
 
 }  // namespace
 
+Game::Game(int first_score, int second_score, std::optional<Seat> next_opener) : next_seat_(next_opener) {
+    if (first_score < 0 || second_score < 0 ||
+        (std::max(first_score, second_score) >= 150 && first_score != second_score)) {
+        throw std::invalid_argument("Starting scores must describe an unfinished game");
+    }
+    players_[0].score = first_score;
+    players_[1].score = second_score;
+}
+
 std::optional<Seat> Game::active_seat() const {
     return phase_ == Phase::playing ? next_seat_ : std::nullopt;
 }

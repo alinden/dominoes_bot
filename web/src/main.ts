@@ -4,6 +4,7 @@ import { createBoardDrag } from './board-drag';
 import { createOverview } from './review-overview';
 import { readGameHistory, recordGameResult, strengths } from './game-history';
 import type { Action, GameState, Reply, Request, ReviewState, Settings } from './protocol';
+import { roundEndFrame } from './protocol';
 
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const boardView = get('board-view');
@@ -44,10 +45,14 @@ let wins = [0, 0];
 let game = 1;
 let gameRecorded = false;
 let hasPlayed = false;
+let pendingPlacement = false;
+const scoreRows = ['.human-hand', '.bot-hand'];
+const scoreGains = new Map<number, { text: string; shownAt: number; expiresAt: number }>();
 let busy = true;
 let reviewIndex: number | undefined;
 let renderedReviewIndex: number | undefined;
 let reviewCount = 0;
+let roundEndingTurns = new Map<number, number>();
 let decisionTurns: number[] = [];
 let reviewPending = false;
 let deepWorker: Worker | undefined;
@@ -95,10 +100,55 @@ function updateControls() {
 
 function render(position: GameState, review = false) {
   get('series').textContent = `Best of ${settings.bestOf} · Game ${game} · You ${wins[0]} / Bonefish ${wins[1]}`;
-  get('model-label').textContent = settings.strength === 'fast' ? 'Fast' : 'Full strength';
+  get('model-label').textContent = { easy: 'Easy', fast: 'Fast', full: 'Full strength' }[settings.strength];
   boardView.classList.toggle('round-ended', position.roundEnded);
   renderBoard(boardView, position, review);
+  if (review) {
+    for (const [seat, points] of [position.humanPoints, position.botPoints].entries()) {
+      if (points > 0) appendScoreGain(seat, scoreGainText(position, seat, points));
+    }
+  } else if (overviewPanel.hidden) renderScoreGains();
   notice.textContent = position.notice;
+}
+
+function appendScoreGain(seat: number, text: string, elapsed?: number) {
+  const marker = document.createElement('span');
+  marker.className = elapsed === undefined ? 'score-gain replay-score-gain' : 'score-gain';
+  marker.textContent = ` ${text}`;
+  if (elapsed !== undefined) marker.style.animationDelay = `-${elapsed}ms`;
+  boardView.querySelector(`${scoreRows[seat]} strong`)?.append(marker);
+}
+
+function renderScoreGains() {
+  const now = performance.now();
+  for (const [seat, gain] of scoreGains) {
+    if (now < gain.expiresAt) appendScoreGain(seat, gain.text, now - gain.shownAt);
+  }
+}
+
+function scoreGainText(position: GameState, seat: number, points: number) {
+  const bonus = position.roundBonus;
+  if (bonus?.seat !== seat) return `+${points}`;
+  const play = points - bonus.points;
+  const round = `+${bonus.points} ${bonus.locked ? 'lock' : 'dominoes'}`;
+  return play ? `+${play} play · ${round}` : round;
+}
+
+function rememberScoreGains(previous: GameState | undefined, next: GameState) {
+  const increases = [next.humanScore - (previous?.humanScore ?? 0), next.botScore - (previous?.botScore ?? 0)];
+  increases.forEach((points, seat) => {
+    if (points <= 0) return;
+    const text = scoreGainText(next, seat, points);
+    const duration = next.roundBonus?.seat === seat ? 5000 : 3000;
+    const shownAt = performance.now();
+    const gain = { text, shownAt, expiresAt: shownAt + duration };
+    scoreGains.set(seat, gain);
+    window.setTimeout(() => {
+      if (scoreGains.get(seat) !== gain) return;
+      scoreGains.delete(seat);
+      boardView.querySelector(`${scoreRows[seat]} .score-gain:not(.replay-score-gain)`)?.remove();
+    }, duration);
+  });
 }
 
 function queueAdvance(message: string, delay: number) {
@@ -133,12 +183,32 @@ function requestReview(type: 'review' | 'review-step') {
   worker.postMessage({ type, index: reviewIndex } satisfies Request);
 }
 
-function updateReviewNavigation(index: number) {
-  reviewPrevious.disabled = index === 0;
-  reviewNext.disabled = index + 1 >= reviewCount;
-  previousDecision.disabled = !decisionTurns.some((turn) => turn < index);
-  nextDecision.disabled = !decisionTurns.some((turn) => turn > index);
-  get('review-position').textContent = reviewCount ? `Turn ${index + 1} of ${reviewCount}` : '';
+function adjacentReview(frame: number, direction: -1 | 1) {
+  if (frame < 0) {
+    const turn = roundEndFrame(frame);
+    const target = direction === -1 ? turn : turn + 1;
+    return target < reviewCount ? target : undefined;
+  }
+  if (direction === 1 && roundEndingTurns.has(frame)) return roundEndFrame(frame);
+  const turn = frame + direction;
+  if (turn < 0 || turn >= reviewCount) return undefined;
+  return direction === -1 && roundEndingTurns.has(turn) ? roundEndFrame(turn) : turn;
+}
+
+function adjacentDecision(frame: number, direction: -1 | 1) {
+  const turn = frame < 0 ? roundEndFrame(frame) : frame;
+  return direction === 1 ? decisionTurns.find((index) => index > turn)
+    : decisionTurns.filter((index) => index < turn || (frame < 0 && index === turn)).at(-1);
+}
+
+function updateReviewNavigation(frame: number) {
+  reviewPrevious.disabled = adjacentReview(frame, -1) === undefined;
+  reviewNext.disabled = adjacentReview(frame, 1) === undefined;
+  previousDecision.disabled = adjacentDecision(frame, -1) === undefined;
+  nextDecision.disabled = adjacentDecision(frame, 1) === undefined;
+  get('review-position').textContent = frame < 0
+    ? `End of round ${roundEndingTurns.get(roundEndFrame(frame))}`
+    : `Turn ${frame + 1} of ${reviewCount}`;
 }
 
 function selectReview(index: number) {
@@ -163,7 +233,10 @@ function renderReview(position: ReviewState, index: number) {
     renderedReviewIndex = index;
   }
   const description = get('review-description');
-  if (actor < 0) description.textContent = 'Nobody had a double. Redeal.';
+  if (board.roundEnded) {
+    description.textContent = played[1] === 5 ? 'Locked round.'
+      : actor === 0 ? 'You got dominoes.' : 'Bonefish got dominoes.';
+  } else if (actor < 0) description.textContent = 'Nobody had a double. Redeal.';
   else if (!moves.length) {
     const name = actor === 0 ? 'You' : 'Bonefish';
     const action = played[1] === 4 ? 'drew' : played[1] === 5 ? 'passed' : `played ${describeAction(played, board)}`;
@@ -192,6 +265,14 @@ function renderReview(position: ReviewState, index: number) {
         if (!text.matches(':focus-visible')) previewBoardMove(boardView);
       };
       text.onblur = () => previewBoardMove(boardView);
+    }
+    if (typeof move.winChance === 'number') {
+      const chance = document.createElement('span');
+      chance.className = 'review-win-chance';
+      chance.textContent = `${(100 * move.winChance).toFixed(1)}%`;
+      chance.title = 'Estimated game win chance';
+      chance.setAttribute('aria-label', `${chance.textContent} estimated chance to win the game`);
+      line.append(chance);
     }
     if (move.played) {
       const marker = document.createElement('strong');
@@ -268,7 +349,6 @@ function scanOverview(history: string, decisions: number[]) {
   if (!decisions.length) return;
   const scan = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module' });
   overviewWorker = scan;
-  let remaining = decisions.length;
   const stop = (message?: string) => {
     if (overviewWorker !== scan) return;
     scan.terminate();
@@ -279,12 +359,15 @@ function scanOverview(history: string, decisions: number[]) {
   scan.onmessage = ({ data }: MessageEvent<Reply>) => {
     if (overviewWorker !== scan) return;
     if ('error' in data) stop(data.error);
+    else if ('overviewRechecksRemaining' in data) {
+      overview.rechecking(data.overviewRechecksRemaining);
+      if (data.overviewRechecksRemaining === 0) stop();
+    }
     else if ('review' in data) {
       recordDecision(data.index, data.review);
       if (reviewIndex === data.index && currentReview?.done && !deepWorker) {
         renderReview(withRecordedDecision(data.index, currentReview), data.index);
       }
-      if (--remaining === 0) stop();
     }
   };
   scan.postMessage({ type: 'overview-scan', engineUrl, history, decisions } satisfies Request);
@@ -304,10 +387,12 @@ function recordDecision(index: number, review: ReviewState) {
 }
 
 function receive(reply: Reply) {
+  if ('overviewRechecksRemaining' in reply) return;
   if ('overview' in reply) {
     overviewPending = false;
     overviewLoaded = true;
     reviewCount = reply.overview.count;
+    roundEndingTurns = new Map(reply.overview.rounds.map((round, index) => [round.turn, index + 1]));
     decisionTurns = reply.overview.decisions;
     overview.load(reply.overview);
     scanOverview(reply.history, decisionTurns);
@@ -345,6 +430,11 @@ function receive(reply: Reply) {
     updateControls();
     return;
   }
+  if (reply.action === 'play') {
+    if (reply.accepted && pendingPlacement) scoreGains.clear();
+    pendingPlacement = false;
+  }
+  rememberScoreGains(state, reply.state);
   state = reply.state;
   if (state.winner >= 0 && !state.pendingInference && !gameRecorded) {
     gameRecorded = true;
@@ -360,7 +450,8 @@ function receive(reply: Reply) {
   } else if (state.phase === 0) queueAdvance('Dealing the next round…', state.roundEnded ? 5000 : 950);
   else if (state.phase === 1) queueAdvance('First turn, playing the highest double…', 1500);
   else if (state.active === 1) {
-    queueAdvance(state.inferenceTimedOut ? 'Hand inference timed out. Thinking...' : 'Thinking...', 450);
+    queueAdvance(state.inferenceTimedOut ? 'Hand inference timed out. Thinking...' : 'Thinking...',
+      settings.strength === 'easy' ? 450 : 0);
   }
   else status.textContent = 'Your turn.';
   updateControls();
@@ -375,12 +466,15 @@ function startGame() {
   state = undefined;
   gameRecorded = false;
   hasPlayed = false;
+  pendingPlacement = false;
+  scoreGains.clear();
   reviewPending = false;
   overviewPending = overviewLoaded = false;
   overviewWorker?.terminate();
   overviewWorker = undefined;
   reviewedDecisions.clear();
   reviewCount = 0;
+  roundEndingTurns.clear();
   decisionTurns = [];
   closeReview();
   boardView.replaceChildren();
@@ -393,12 +487,13 @@ function startGame() {
 function submitAction(action: Action) {
   if (busy || reviewIndex !== undefined) return;
   hasPlayed = true;
+  pendingPlacement = action[1] < 4;
   send({ type: 'play', action });
 }
 
 function readSettings(): Settings {
   return {
-    strength: strengthInput.value === 'full' ? 'full' : 'fast',
+    strength: strengths.find((strength) => strength === strengthInput.value) ?? 'fast',
     bestOf: Number(bestOfInput.value),
   };
 }
@@ -464,24 +559,15 @@ next.onclick = () => { game++; startGame(); };
 reviewButton.onclick = openOverview;
 get('review-back-overview').onclick = openOverview;
 get('overview-close').onclick = closeReview;
-reviewPrevious.onclick = () => {
-  if (reviewIndex !== undefined && reviewIndex > 0) selectReview(reviewIndex - 1);
-};
-reviewNext.onclick = () => {
-  if (reviewIndex !== undefined && reviewIndex + 1 < reviewCount) selectReview(reviewIndex + 1);
-};
-previousDecision.onclick = () => {
-  const index = reviewIndex;
-  if (index === undefined) return;
-  const previous = decisionTurns.filter((turn) => turn < index).at(-1);
-  if (previous !== undefined) selectReview(previous);
-};
-nextDecision.onclick = () => {
-  const index = reviewIndex;
-  if (index === undefined) return;
-  const following = decisionTurns.find((turn) => turn > index);
-  if (following !== undefined) selectReview(following);
-};
+function stepReview(find: typeof adjacentReview, direction: -1 | 1) {
+  if (reviewIndex === undefined) return;
+  const target = find(reviewIndex, direction);
+  if (target !== undefined) selectReview(target);
+}
+reviewPrevious.onclick = () => stepReview(adjacentReview, -1);
+reviewNext.onclick = () => stepReview(adjacentReview, 1);
+previousDecision.onclick = () => stepReview(adjacentDecision, -1);
+nextDecision.onclick = () => stepReview(adjacentDecision, 1);
 get('review-close').onclick = closeReview;
 deepenButton.onclick = () => {
   const index = reviewIndex;

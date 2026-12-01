@@ -7,6 +7,7 @@
 #include <ostream>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace dominoes {
 namespace {
@@ -71,7 +72,7 @@ std::vector<Domino> tiles_from(Mask tiles) {
 
 HandCandidates::HandCandidates(Seat observer, std::span<const Domino> own_hand,
                                std::size_t opponent_size, bool bayesian)
-    : observer_(observer), bayesian_(bayesian) {
+    : HandCandidates(observer, bayesian) {
     std::vector<Mask> possible;
     enumerate(all_tiles & ~mask(own_hand), opponent_size, 0, possible);
     hands_.reserve(possible.size());
@@ -337,16 +338,16 @@ InferenceReport HandCandidates::infer(const Game& before, Move observed, std::mt
             report.incomplete = !search.timed_out;
             return report;
         }
-        const auto score_for = [](const TimedSearchResult& result, Move action) {
-            const auto scored = std::ranges::find_if(result.scores, [&](const ScoredAction& score) {
+        const auto score_for = [](const std::vector<ScoredAction>& scores, Move action) {
+            const auto scored = std::ranges::find_if(scores, [&](const ScoredAction& score) {
                 const auto* move = std::get_if<Move>(&score.action);
                 return move && *move == action;
             });
-            if (scored == result.scores.end()) throw std::logic_error("missing hypothetical action score");
+            if (scored == scores.end()) throw std::logic_error("missing hypothetical action score");
             return scored->score;
         };
         const auto& best = *std::ranges::max_element(search.scores, {}, &ScoredAction::score);
-        double confirmed_gap = best.score - score_for(search, canonical);
+        double confirmed_gap = best.score - score_for(search.scores, canonical);
         if (confirmed_gap > gap_threshold && neural_options) {
             sample_worlds();
             const auto confirm = search_until(hypothetical, opponent, 5, worlds, deadline, workers, *neural_options);
@@ -354,8 +355,8 @@ InferenceReport HandCandidates::infer(const Game& before, Move observed, std::mt
                 report.timed_out = true;
                 return report;
             }
-            const double confirmation_gap = score_for(confirm, std::get<Move>(best.action))
-                                          - score_for(confirm, canonical);
+            const double confirmation_gap = score_for(confirm.scores, std::get<Move>(best.action))
+                                          - score_for(confirm.scores, canonical);
             confirmed_gap = std::min(confirmed_gap, confirmation_gap);
         }
         if (confirmed_gap <= gap_threshold) {
@@ -388,6 +389,42 @@ InferenceReport HandCandidates::infer(const Game& before, Move observed, std::mt
     }
     report.updated = true;
     return report;
+}
+
+SampledInferenceReport HandCandidates::reweight_samples(
+    std::span<SearchSample> samples, std::span<const HandInferenceEvidence> evidence,
+    std::mt19937 random, std::chrono::steady_clock::time_point deadline,
+    const SettlementSearchOptions& options) const {
+    SampledInferenceReport result;
+    if (!bayesian_ || evidence.empty() || samples.size() < 2) return result;
+
+    HandCandidates sampled(observer_, true);
+    std::unordered_map<Mask, std::size_t> indices;
+    std::vector<std::size_t> sample_indices;
+    sample_indices.reserve(samples.size());
+    for (const auto& sample : samples) {
+        const Mask hand = mask(sample.opponent_hand);
+        const auto [entry, inserted] = indices.try_emplace(hand, sampled.hands_.size());
+        if (inserted) sampled.hands_.push_back({hand});
+        sample_indices.push_back(entry->second);
+    }
+    if (sampled.hands_.size() < 2) return result;
+    result.hands_checked = sampled.hands_.size();
+
+    for (const auto& move : evidence) {
+        const auto report = sampled.revisit_move(move.before, move.move, move.restored_tiles,
+                                                  random, deadline, 1, options, sampled.hands_.size());
+        if (report.timed_out) {
+            result.timed_out = true;
+            break;
+        }
+        ++result.moves_checked;
+    }
+    for (const auto& hand : sampled.hands_) result.downweighted += hand.weight < 1.0;
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        samples[i].weight *= sampled.hands_[sample_indices[i]].weight;
+    }
+    return result;
 }
 
 void log_inference(std::ostream& log, const InferenceReport& report) {

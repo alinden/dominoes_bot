@@ -1,11 +1,15 @@
 import type { Settings } from './protocol';
 
 const storageKey = 'bonefish.game-history';
-export const strengths = ['fast', 'full'] as const;
+export const strengths = ['easy', 'fast', 'full'] as const;
 const outcomes = ['wins', 'losses'] as const;
 type GameHistory = Record<Settings['strength'], Record<typeof outcomes[number], number>>;
 
-const history: GameHistory = { fast: { wins: 0, losses: 0 }, full: { wins: 0, losses: 0 } };
+const history: GameHistory = {
+  easy: { wins: 0, losses: 0 },
+  fast: { wins: 0, losses: 0 },
+  full: { wins: 0, losses: 0 },
+};
 let storageAvailable = true;
 
 export function readGameHistory() {

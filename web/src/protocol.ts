@@ -1,9 +1,12 @@
 export interface Settings {
-  strength: 'fast' | 'full';
+  strength: 'easy' | 'fast' | 'full';
   bestOf: number;
 }
 
 export type Action = [tile: number, direction: number];
+
+// Round-end frames follow the action with this turn index.
+export const roundEndFrame = (turn: number) => -turn - 1;
 
 export interface GameState {
   phase: number;
@@ -17,6 +20,7 @@ export interface GameState {
   botScore: number;
   humanPoints: number;
   botPoints: number;
+  roundBonus: { seat: number; points: number; locked: boolean } | null;
   humanHand: number[];
   botHand: number[];
   boneyard: number;
@@ -38,7 +42,7 @@ export interface ReviewState {
   ranked: boolean;
   done: boolean;
   played: Action;
-  moves: { action: Action; played: boolean; weaker: boolean }[];
+  moves: { action: Action; played: boolean; weaker: boolean; winChance?: number }[];
   judgment?: Omit<OverviewDecision, 'turn'>;
 }
 
@@ -67,4 +71,5 @@ export type Reply =
   | { state: GameState; accepted: boolean; action: Request['type'] }
   | { review: ReviewState; index: number; history?: string }
   | { overview: GameOverview; history: string }
+  | { overviewRechecksRemaining: number }
   | { error: string };

@@ -183,22 +183,16 @@ export function previewBoardMove(root: HTMLElement, action?: Action) {
 export function renderBoard(root: HTMLElement, state: GameState, review = false) {
   if (!review) reviewBoards.delete(root);
   if (!root.firstChild) {
-    for (const className of ['tile-hand', 'tile-hand boneyard', 'table-viewport', 'tile-hand human-hand']) {
+    for (const className of ['tile-hand bot-hand', 'tile-hand boneyard', 'table-viewport', 'tile-hand human-hand']) {
       const row = document.createElement('div');
       row.className = className;
       root.append(row);
     }
   }
   const [robot, boneyard, viewport, human] = Array.from(root.children) as HTMLElement[];
-  const showTiles = (row: HTMLElement, name: string, hand: number[], interactive = false, points = 0) => {
+  const showTiles = (row: HTMLElement, name: string, hand: number[], interactive = false) => {
     const label = document.createElement('strong');
     label.textContent = name;
-    if (points > 0) {
-      const gain = document.createElement('span');
-      gain.className = 'score-gain';
-      gain.textContent = ` +${points}`;
-      label.append(gain);
-    }
     row.replaceChildren(label, ...hand.map((id) => {
       const tile = face(pipsById[id]);
       if (!interactive) return tile;
@@ -212,9 +206,9 @@ export function renderBoard(root: HTMLElement, state: GameState, review = false)
       return button;
     }));
   };
-  showTiles(robot, `Bonefish${state.active === 1 ? '*' : ''} (${state.botScore})`, state.botHand, false, state.botPoints);
+  showTiles(robot, `Bonefish${state.active === 1 ? '*' : ''} (${state.botScore})`, state.botHand);
   showTiles(boneyard, 'Boneyard', Array<number>(state.boneyard).fill(-1));
-  showTiles(human, `You${state.active === 0 ? '*' : ''} (${state.humanScore})`, state.humanHand, true, state.humanPoints);
+  showTiles(human, `You${state.active === 0 ? '*' : ''} (${state.humanScore})`, state.humanHand, true);
 
   const position = JSON.stringify([state.spinner, state.chains, state.lastPlayed, review]);
   if (viewport.dataset.position === position) return;

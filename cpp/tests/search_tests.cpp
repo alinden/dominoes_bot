@@ -204,8 +204,7 @@ void check_bayesian_opening(const Game& game) {
     const auto summary = log.str();
     if (!summary.starts_with("Opponent hand estimates:\n38760 possible hands\n"
                              "Uniform hand probability: 0.003%\n") ||
-        summary.find("Most likely tiles:\n  [1,1]  30.000%") == std::string::npos ||
-        summary.find("Least likely tiles:\n") == std::string::npos ||
+        summary.find("Least likely hands:\n") == std::string::npos ||
         summary.find("Most likely hands:\n") == std::string::npos ||
         summary.find("Actual hand:\n  [6,3] [5,5] [5,4] [5,2] [5,0] [4,4]\n"
                      "  Probability: 0.003%\n  Relative to uniform: 1.00x\n") == std::string::npos ||

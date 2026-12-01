@@ -110,25 +110,33 @@ sbt -J-Xmx4G 'run --play_human --log-decisions target/decisions.log'
 ### Build and deploy the browser game
 
 With Emscripten activated and Node.js installed, build the engine and fetch
-the published weights. Local training is optional.
+the published weights and win-probability table. Local training is optional.
 
 ```sh
 emcmake cmake -S cpp -B cpp/build/web -DCMAKE_BUILD_TYPE=Release
 cmake --build cpp/build/web --parallel
 mkdir -p web/public/engine
 cp cpp/build/web/dominoes.mjs cpp/build/web/dominoes.wasm web/public/engine/
-for model in opening specialist late; do
-  curl -fsSL "https://bonefishdominoes.com/engine/$model.weights" \
-    -o "web/public/engine/$model.weights"
+for asset in opening.weights specialist.weights late.weights win-probability.txt; do
+  curl -fsSL "https://bonefishdominoes.com/engine/$asset" \
+    -o "web/public/engine/$asset"
 done
 npm --prefix web ci
 npm --prefix web run dev
 ```
 
-Fast uses depth 9 and up to two seconds of move search. Full strength uses
-depth 15 through five tiles and searches toward round settlement from six
-onward with a 10-second move cap. Inference has a separate budget and runs
-at up to 1,000 hands for Fast and 6,000 for Full strength.
+Fast and Full Strength use a nominal breadth of 64 sampled worlds. Fast
+searches to depth 9 with a two-second cap. Full Strength uses depth 17
+through five tiles and searches toward round settlement from six onward
+with a 10-second move cap. Regular hand inference considers up to 1,000
+hands, with a two-second cap for Fast and a 10-second cap for Full Strength.
+Sampled-hand inference can spend up to two more seconds on pending moves.
+
+In Fast and Full Strength, the move timer starts after inference. Search time
+counts toward the wait before a move is shown, which is two seconds for Fast
+and 10 seconds for Full Strength. Draws and placements with only one legal end
+after drawing use a short pause. Forced passes and dominoes placements have
+no fixed wait.
 
 Use `npm --prefix web run build` to produce `web/dist`. With the
 `gh-pages` branch checked out as a sibling worktree at `../bonefish-pages`,

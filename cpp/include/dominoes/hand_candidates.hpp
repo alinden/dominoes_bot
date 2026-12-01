@@ -19,6 +19,19 @@ struct InferenceReport {
     bool updated = false;
 };
 
+struct HandInferenceEvidence {
+    std::reference_wrapper<const Game> before;
+    Move move;
+    TileMask restored_tiles;
+};
+
+struct SampledInferenceReport {
+    std::size_t moves_checked = 0;
+    std::size_t hands_checked = 0;
+    std::size_t downweighted = 0;
+    bool timed_out = false;
+};
+
 struct DecisionSamples {
     std::vector<SearchSample> worlds;
     bool all_hands = false;
@@ -50,6 +63,11 @@ public:
                                  std::mt19937& random, std::chrono::steady_clock::time_point deadline,
                                  std::size_t workers, const SettlementSearchOptions& options, std::size_t hand_limit,
                                  InferenceWeightLog* weight_log = nullptr);
+    // Apply pending evidence only to these search worlds. Process newest evidence first.
+    SampledInferenceReport reweight_samples(
+        std::span<SearchSample> samples, std::span<const HandInferenceEvidence> evidence,
+        std::mt19937 random, std::chrono::steady_clock::time_point deadline,
+        const SettlementSearchOptions& options) const;
     std::vector<SearchSample> sample(const Game& position, std::size_t count,
                                      std::mt19937& random) const;
     DecisionSamples sample_for_search(const Game& position, std::size_t breadth,
@@ -62,6 +80,8 @@ public:
     static constexpr std::size_t search_samples = 16;
 
 private:
+    HandCandidates(Seat observer, bool bayesian) : observer_(observer), bayesian_(bayesian) {}
+
     struct Candidate {
         TileMask hand;
         double weight = 1.0;
