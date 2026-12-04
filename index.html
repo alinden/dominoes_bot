@@ -10,7 +10,7 @@
     <meta property="og:image" content="https://alinden.github.io/dominoes_bot/bonefish.jpg">
     <link rel="icon" type="image/svg+xml" href="./bonefish-icon.svg">
     <title>Bonefish Dominoes</title>
-    <script type="module" crossorigin src="./assets/index-CgSiXdZc.js"></script>
+    <script type="module" crossorigin src="./assets/index-CQxsVSfv.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/index-DlaaLUoO.css">
   </head>
   <body>
@@ -115,7 +115,6 @@
             <ol id="review-moves" aria-label="Move rankings"></ol>
             <div id="review-status" role="status"></div>
             <button id="review-deepen" type="button" hidden>Continue analyzing</button>
-            <button id="review-infer" type="button" hidden>Infer hand</button>
           </div>
         </section>
       </section>
@@ -135,16 +134,16 @@
         <fieldset>
           <legend>Winning score</legend>
           <div class="radio-toggle score-target-toggle">
-            <label><input type="radio" name="target" value="150" checked><span>150</span></label>
+            <label><input type="radio" name="target" value="150"><span>150</span></label>
             <label><input type="radio" name="target" value="200"><span>200</span></label>
-            <label><input type="radio" name="target" value="250"><span>250</span></label>
+            <label><input type="radio" name="target" value="250" checked><span>250</span></label>
           </div>
         </fieldset>
         <fieldset>
           <legend>Game end</legend>
           <div class="radio-toggle">
-            <label><input type="radio" name="ending" value="finish-round" checked><span>Finish Round</span></label>
-            <label><input type="radio" name="ending" value="immediate"><span>Standard</span></label>
+            <label><input type="radio" name="ending" value="finish-round"><span>Finish Round</span></label>
+            <label><input type="radio" name="ending" value="immediate" checked><span>Standard</span></label>
           </div>
         </fieldset>
         <fieldset>
@@ -194,7 +193,6 @@
         <div class="dialog-actions">
           <button id="analyze-hand" type="submit" disabled>Analyze position</button>
           <button id="continue-analysis" type="button" hidden>Continue analyzing</button>
-          <button id="infer-position-hand" type="button" hidden>Infer hand</button>
           <button id="cancel-analysis" type="button" hidden>Cancel analysis</button>
         </div>
       </form>
