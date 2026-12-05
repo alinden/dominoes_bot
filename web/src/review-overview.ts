@@ -126,7 +126,8 @@ export function createOverview(panel: HTMLElement, jump: (index: number) => void
 
   const describeRound = (round: GameOverview['rounds'][number], index: number) => {
     const outcome = round.outcome === 0 ? 'You got dominoes'
-      : round.outcome === 1 ? 'Bonefish got dominoes' : 'Locked round';
+      : round.outcome === 1 ? 'Bonefish got dominoes'
+      : round.outcome === -2 ? 'Winning score reached' : 'Locked round';
     return `Round ${index} · You ${round.human} / Bonefish ${round.bonefish} · ${outcome}`;
   };
   new ResizeObserver(drawChart).observe(canvas);

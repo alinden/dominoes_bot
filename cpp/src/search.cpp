@@ -25,7 +25,7 @@ double evaluate_position(const Game& game, Seat perspective, std::optional<Round
     if (round && round->reason == RoundEnd::dominoes) {
         lead += game.player(perspective).hand.empty() ? 10.0 : -10.0;
     }
-    const double runway = std::max(30.0, 150.0 - std::max(own_score, opposing_score));
+    const double runway = std::max(30, game.target_score() - std::max(own_score, opposing_score));
     return std::tanh(lead / runway);
 }
 
@@ -87,6 +87,13 @@ struct SearchPass {
                            : evaluate_position(game, perspective, round);
     }
 
+    double order_child(const Game& game, Seat mover, const std::optional<RoundResult>& round,
+                       const MoveOrder& order) const {
+        if (round) return evaluate_round(game, mover, *round);
+        if (game.winner()) return evaluate_position(game, mover);
+        return order(game, mover);
+    }
+
     const MoveOrder* order_for(const Game& game) const {
         const auto draws = game.boneyard().size();
         if (phases.empty()) return draws >= order_min_boneyard ? order : nullptr;
@@ -129,6 +136,8 @@ double score_no_draws(const Game& game, Seat perspective, int remaining, double 
         double score;
         if (round) {
             score = pass.evaluate_round(next, perspective, *round);
+        } else if (next.winner()) {
+            score = evaluate_position(next, perspective);
         } else if (remaining == 1 || pass.at_leaf(next)) {
             score = pass.evaluate_leaf(next, game.active_seat().value(), perspective);
         } else {
@@ -163,7 +172,7 @@ double score_no_draws(const Game& game, Seat perspective, int remaining, double 
             pass.check_deadline();
             Game next = game;
             const auto round = next.apply(action).value().round;
-            const auto priority = round ? pass.evaluate_round(next, mover, *round) : (*order)(next, mover);
+            const auto priority = pass.order_child(next, mover, round, *order);
             children.push_back({std::move(next), round, priority});
         }
         std::ranges::stable_sort(children, std::ranges::greater{}, &Child::priority);
@@ -205,7 +214,7 @@ double score_continuation(const Outcomes& outcomes, Seat perspective, int remain
             pass.check_deadline();
             auto child = game;
             const auto round = child.apply(action).value().round;
-            ranked.emplace_back(action, round ? pass.evaluate_round(child, mover, *round) : (*order)(child, mover));
+            ranked.emplace_back(action, pass.order_child(child, mover, round, *order));
         }
         std::ranges::stable_sort(ranked, std::ranges::greater{}, &std::pair<Action, double>::second);
         for (std::size_t i = 0; i < actions.size(); ++i) actions[i] = std::move(ranked[i].first);
@@ -333,6 +342,7 @@ double score_action(const Outcomes& outcomes, const Action& action, Seat perspec
     if (result.round) {
         return pass.evaluate_round(next.front().game, perspective, *result.round);
     }
+    if (next.front().game.winner()) return evaluate_position(next.front().game, perspective);
     if (remaining == 0 || pass.at_leaf(next.front().game)) {
         return pass.evaluate_leaf(next.front().game, outcomes.front().game.active_seat().value(), perspective);
     }
@@ -532,7 +542,8 @@ std::vector<ScoredAction> score_sampled_actions(
 
 TimedSearchResult search_until(
     const Game& position, Seat perspective, int max_depth, std::span<const SearchSample> samples,
-    std::chrono::steady_clock::time_point deadline, std::size_t workers, const SettlementSearchOptions& options) {
+    std::chrono::steady_clock::time_point deadline, std::size_t workers, const SettlementSearchOptions& options,
+    const std::function<void(const TimedSearchResult&)>& completed) {
     if (workers == 0) throw std::invalid_argument("worker count must be positive");
     const auto [groups, total_weight] = prepare_samples(position, perspective, max_depth, samples);
     TimedSearchResult last;
@@ -546,6 +557,7 @@ TimedSearchResult search_until(
             if (last.reached_round_end || depth == max_depth) {
                 return last;
             }
+            if (completed) completed(last);
         }
     } catch (const SearchExpired&) {
         last.timed_out = true;

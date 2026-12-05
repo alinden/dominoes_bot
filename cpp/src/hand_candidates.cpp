@@ -14,12 +14,15 @@ namespace {
 
 using Mask = std::uint32_t;
 constexpr Mask all_tiles = (Mask{1} << Domino::tile_count) - 1;
-constexpr double neural_gap_threshold = 0.15;
+constexpr double neural_gap_threshold = 0.08;
 
 double neural_hand_multiplier(double gap) {
     if (gap <= neural_gap_threshold) return 1.0;
-    if (gap < 0.18) return std::lerp(1.0, 0.50, (gap - neural_gap_threshold) / (0.18 - neural_gap_threshold));
-    if (gap < 0.30) return std::lerp(0.50, 0.25, (gap - 0.18) / (0.30 - 0.18));
+    constexpr double half_weight_gap = 0.14;
+    if (gap < half_weight_gap) {
+        return std::lerp(1.0, 0.50, (gap - neural_gap_threshold) / (half_weight_gap - neural_gap_threshold));
+    }
+    if (gap < 0.30) return std::lerp(0.50, 0.25, (gap - half_weight_gap) / (0.30 - half_weight_gap));
     if (gap < 0.60) return std::lerp(0.25, 0.10, (gap - 0.30) / (0.60 - 0.30));
     return 0.10;
 }
@@ -147,6 +150,35 @@ std::discrete_distribution<std::size_t> HandCandidates::weighted_picker() const 
     weights.reserve(hands_.size());
     for (const auto& candidate : hands_) weights.push_back(candidate.weight);
     return {weights.begin(), weights.end()};
+}
+
+TileMask HandCandidates::possible_opponent_tiles() const {
+    TileMask possible = 0;
+    for (const auto& candidate : hands_) possible |= candidate.hand;
+    return possible;
+}
+
+TileMask HandCandidates::possible_boneyard_tiles(const Game& position) const {
+    TileMask always_held = all_tiles;
+    for (const auto& candidate : hands_) always_held &= candidate.hand;
+    return unknown_tiles(position, observer_) & ~always_held;
+}
+
+std::optional<Game> HandCandidates::compatible_position(
+    const Game& position, TileMask required, TileMask excluded, std::optional<Domino> next_draw) const {
+    const Mask unknown = unknown_tiles(position, observer_);
+    if (next_draw) {
+        const auto drawn = bit(*next_draw);
+        if (!(unknown & drawn)) return std::nullopt;
+        excluded |= drawn;
+    }
+    const auto found = std::ranges::find_if(hands_, [&](const Candidate& candidate) {
+        return (candidate.hand & required) == required && !(candidate.hand & excluded);
+    });
+    if (found == hands_.end()) return std::nullopt;
+    auto boneyard = tiles_from(unknown & ~found->hand);
+    if (next_draw) std::iter_swap(boneyard.begin(), std::ranges::find(boneyard, *next_draw));
+    return position.with_hidden_tiles(observer_, tiles_from(found->hand), boneyard);
 }
 
 void HandCandidates::log_estimates(std::ostream& log, std::span<const Domino> actual_hand) const {
@@ -396,7 +428,7 @@ SampledInferenceReport HandCandidates::reweight_samples(
     std::mt19937 random, std::chrono::steady_clock::time_point deadline,
     const SettlementSearchOptions& options) const {
     SampledInferenceReport result;
-    if (!bayesian_ || evidence.empty() || samples.size() < 2) return result;
+    if (evidence.empty() || samples.size() < 2) return result;
 
     HandCandidates sampled(observer_, true);
     std::unordered_map<Mask, std::size_t> indices;

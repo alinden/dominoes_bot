@@ -11,7 +11,7 @@ import numpy as np
 
 
 GRID = np.array([0, 35, 75, 105, 125, 145])
-SIZE = len(GRID) ** 2
+IMMEDIATE_250_GRID = np.array([0, 100, 150, 190, 220, 235, 245])
 MODES = ("first", "second", "highest_double")
 
 
@@ -27,35 +27,35 @@ def read_games(path):
     return games
 
 
-def interpolation(a, b):
+def interpolation(a, b, grid):
     def axis(score):
-        upper = min(int(np.searchsorted(GRID, score, side="right")), len(GRID) - 1)
+        upper = min(int(np.searchsorted(grid, score, side="right")), len(grid) - 1)
         lower = upper - 1
-        weight = (score - GRID[lower]) / (GRID[upper] - GRID[lower])
+        weight = (score - grid[lower]) / (grid[upper] - grid[lower])
         return ((lower, 1 - weight), (upper, weight))
 
-    weights = np.zeros(SIZE)
+    weights = np.zeros((len(grid) ** 2))
     for (i, x), (j, y) in product(axis(a), axis(b)):
-        weights[i * len(GRID) + j] = x * y
+        weights[i * len(grid) + j] = x * y
     return weights
 
 
-def design(a, b, opener):
-    zero = np.zeros(SIZE)
+def design(a, b, opener, grid):
+    zero = np.zeros((len(grid) ** 2))
     if opener == 0:
-        return np.concatenate((interpolation(a, b), zero))
+        return np.concatenate((interpolation(a, b, grid), zero))
     if opener == 1:
-        return np.concatenate((-interpolation(b, a), zero))
-    return np.concatenate((zero, (interpolation(a, b) - interpolation(b, a)) / 2))
+        return np.concatenate((-interpolation(b, a, grid), zero))
+    return np.concatenate((zero, (interpolation(a, b, grid) - interpolation(b, a, grid)) / 2))
 
 
-def smoothness():
-    size = len(GRID)
-    basis = np.eye(SIZE).reshape(size, size, SIZE)
+def smoothness(grid):
+    size = len(grid)
+    basis = np.eye((len(grid) ** 2)).reshape(size, size, (len(grid) ** 2))
     rows = []
     for axis in (basis, basis.transpose(1, 0, 2)):
-        slopes = np.diff(axis, axis=0) * (30.0 / np.diff(GRID))[:, None, None]
-        rows.extend(np.diff(slopes, axis=0).reshape(-1, SIZE))
+        slopes = np.diff(axis, axis=0) * (30.0 / np.diff(grid))[:, None, None]
+        rows.extend(np.diff(slopes, axis=0).reshape(-1, (len(grid) ** 2)))
     diff = np.array(rows)
     unit = diff.T @ diff
     zero = np.zeros_like(unit)
@@ -79,6 +79,36 @@ def fit(x, wins, totals, penalty):
     return beta
 
 
+def monotone_fit(grid):
+    from scipy.optimize import LinearConstraint, minimize
+
+    planes = np.array([[[design(a, b, opener, grid) for b in grid] for a in grid]
+                       for opener in (0, 2)])
+    own_steps = np.diff(planes, axis=1).reshape(-1, planes.shape[-1])
+    other_steps = -np.diff(planes, axis=2).reshape(-1, planes.shape[-1])
+    steps = np.unique(np.vstack((own_steps, other_steps)), axis=0)
+    constraint = LinearConstraint(steps, 0, np.inf)
+
+    def solve(x, wins, totals, penalty):
+        def objective(beta):
+            logits = x @ beta
+            regularizer = penalty @ beta
+            loss = totals @ np.logaddexp(0, logits) - wins @ logits + beta @ regularizer / 2
+            gradient = x.T @ (totals * sigmoid(logits) - wins) + regularizer
+            return loss, gradient
+
+        initial = fit(x, wins, totals, penalty)
+        if np.min(steps @ initial) >= 0:
+            return initial
+        result = minimize(objective, np.zeros_like(initial), jac=True, method="SLSQP",
+                          constraints=[constraint], options={"ftol": 1e-7, "maxiter": 500})
+        if not result.success or np.min(steps @ result.x) < -1e-8:
+            raise RuntimeError(f"Monotone fit failed: {result.message}")
+        return result.x
+
+    return solve
+
+
 def losses(probability, wins, totals):
     p = np.clip(probability, 1e-10, 1 - 1e-10)
     return {
@@ -94,9 +124,9 @@ def aggregate(groups):
     )
 
 
-def old_probability(a, b, opener):
+def old_probability(a, b, opener, target):
     bonus = (10, -10, 0)[opener]
-    return (1 + np.tanh((a - b + bonus) / max(30, 150 - max(a, b)))) / 2
+    return (1 + np.tanh((a - b + bonus) / max(30, target - max(a, b)))) / 2
 
 
 def main():
@@ -106,8 +136,18 @@ def main():
     parser.add_argument("--pilot", type=Path)
     parser.add_argument("--extra", type=Path, action="append", default=[],
                         help="include additional complete deal triplets, including off-grid scores")
+    parser.add_argument("--immediate-250", action="store_true", help="fit the 250-point immediate-finish grid")
+    parser.add_argument("--score-knot", type=int, action="append", default=[],
+                        help="add an interpolation knot without requiring a full grid of observed scores")
+    parser.add_argument("--monotone", action="store_true", help="constrain the fitted surface to legal score ordering")
     args = parser.parse_args()
-    grid_cells = {(int(a), int(b)) for a, b in product(GRID, repeat=2) if a >= b}
+    target = 250 if args.immediate_250 else 150
+    grid = IMMEDIATE_250_GRID if args.immediate_250 else GRID
+    grid_cells = {(int(a), int(b)) for a, b in product(grid, repeat=2) if a >= b}
+    if any(not 0 <= score < target or score % 5 for score in args.score_knot):
+        parser.error("score knots must be nonterminal scores in five-point increments")
+    grid = np.unique(np.concatenate((grid, np.array(args.score_knot, dtype=int))))
+    fit_surface = monotone_fit(grid) if args.monotone else fit
     deals = read_games(args.games)
     for path in args.extra:
         extra = read_games(path)
@@ -120,15 +160,15 @@ def main():
             raise ValueError(f"Incomplete triplet at {a}-{b}")
         grouped[a, b].append([games[i] for i in range(3)])
     if not grid_cells <= grouped.keys():
-        raise ValueError("Expected all 21 grid score pairs")
-    if any(not 0 <= b <= a <= 145 or a % 5 or b % 5 for a, b in grouped):
+        raise ValueError("Expected all grid score pairs")
+    if any(not 0 <= b <= a < target or a % 5 or b % 5 for a, b in grouped):
         raise ValueError("Expected nonterminal ordered scores in five-point increments")
     cells = sorted(grouped)
     groups = [np.array(grouped[cell]) for cell in cells]
-    x = np.array([design(a, b, i) for a, b in cells for i in range(3)])
-    baseline = np.array([old_probability(a, b, i) for a, b in cells for i in range(3)])
-    curve = smoothness()
-    ridge = np.eye(2 * SIZE) * 0.05
+    x = np.array([design(a, b, i, grid) for a, b in cells for i in range(3)])
+    baseline = np.array([old_probability(a, b, i, target) for a, b in cells for i in range(3)])
+    curve = smoothness(grid)
+    ridge = np.eye(2 * len(grid) ** 2) * 0.05
     rng = np.random.default_rng(613)
     train, test = [], []
     for cell, rows in zip(cells, groups):
@@ -146,16 +186,16 @@ def main():
         predictions = np.zeros(len(x))
         for i in range(len(cells)):
             holdout = np.arange(len(x)) // 3 == i
-            beta = fit(x[~holdout], wins[~holdout], totals[~holdout], penalty)
+            beta = fit_surface(x[~holdout], wins[~holdout], totals[~holdout], penalty)
             predictions[holdout] = sigmoid(x[holdout] @ beta)
         cv.append((strength, losses(predictions, wins, totals)))
     strength, cv_loss = min(cv, key=lambda result: result[1]["log_loss"])
     penalty = strength * curve + ridge
-    held_out = losses(sigmoid(x @ fit(x, wins, totals, penalty)), test_wins, test_totals)
+    held_out = losses(sigmoid(x @ fit_surface(x, wins, totals, penalty)), test_wins, test_totals)
     all_wins, all_totals = aggregate(groups)
-    beta = fit(x, all_wins, all_totals, penalty)
-    scores = list(range(0, 150, 5))
-    table_x = np.array([design(a, b, opener) for opener in range(3) for a, b in product(scores, repeat=2)])
+    beta = fit_surface(x, all_wins, all_totals, penalty)
+    scores = list(range(0, target, 5))
+    table_x = np.array([design(a, b, opener, grid) for opener in range(3) for a, b in product(scores, repeat=2)])
     predictions = sigmoid(table_x @ beta).reshape(3, len(scores), len(scores))
     if not np.allclose(predictions[0], 1 - predictions[1].T) or not np.allclose(
         predictions[2], 1 - predictions[2].T
@@ -164,7 +204,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "table.json").write_text(json.dumps({
         "scores": scores,
-        "higher_ties_use": 145,
+        **({"target": target, "ending": "immediate"} if args.immediate_250 else {"higher_ties_use": 145}),
         "probability_first_player_wins": dict(zip(MODES, predictions.round(8).tolist())),
     }, indent=2) + "\n")
     np.savetxt(args.output / "table.txt", predictions.reshape(3 * len(scores), len(scores)), fmt="%.8f")
@@ -172,7 +212,7 @@ def main():
     sampled = []
     for _ in range(300):
         wins, totals = aggregate([rows[rng.integers(len(rows), size=len(rows))] for rows in groups])
-        sampled.append(fit(x, wins, totals, penalty))
+        sampled.append(fit_surface(x, wins, totals, penalty))
     boots = sigmoid(np.asarray(sampled) @ x.T)
     opening_effect = boots[:, ::3] - boots[:, 1::3]
     interval = lambda data: np.quantile(data, [.025, .975], axis=0).T
@@ -191,12 +231,13 @@ def main():
                     pilot[a, b, opener].append(value)
     pilot_report = [
         {"scores": [a, b], "opener": MODES[i], "deals": len(observed),
-         "observed": float(np.mean(observed)), "fitted": float(sigmoid(design(a, b, i) @ beta)),
-         "old": float(old_probability(a, b, i))}
+         "observed": float(np.mean(observed)), "fitted": float(sigmoid(design(a, b, i, grid) @ beta)),
+         "old": float(old_probability(a, b, i, target))}
         for (a, b, i), observed in sorted(pilot.items())
     ]
     report = {
         "deals": len(deals), "games": int(all_totals.sum()), "smoothing": strength,
+        "score_knots": grid.tolist(), "monotone_fit": args.monotone,
         "score_pair_holdout": cv_loss, "score_pair_holdout_old": losses(baseline, aggregate(train)[0], aggregate(train)[1]),
         "deal_holdout": held_out, "deal_holdout_old": losses(baseline, test_wins, test_totals),
         "cells": cells_report, "pilot_outside_grid": pilot_report,

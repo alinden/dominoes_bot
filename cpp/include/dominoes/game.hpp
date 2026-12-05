@@ -10,6 +10,7 @@ namespace dominoes {
 enum class Seat { first, second };
 enum class Phase { awaiting_deal, awaiting_highest_double, playing, match_complete };
 enum class RoundEnd { dominoes, locked };
+enum class MatchEnd { finish_round, immediate };
 enum class DrawEvidence { collect, omit };
 
 struct Move {
@@ -44,12 +45,17 @@ struct TurnResult {
     std::optional<RoundResult> round;
 };
 
+constexpr bool supported_target(int target) { return target == 150 || target == 200 || target == 250; }
+
 class Game {
 public:
     Game() = default;
     // A missing opener uses the highest double on the next deal.
-    Game(int first_score, int second_score, std::optional<Seat> next_opener);
+    Game(int first_score, int second_score, std::optional<Seat> next_opener, int target = 150,
+         MatchEnd match_end = MatchEnd::finish_round);
 
+    int target_score() const { return target_score_; }
+    MatchEnd match_end() const { return match_end_; }
     Phase phase() const { return phase_; }
     std::optional<Seat> active_seat() const;
     std::optional<Seat> winner() const;
@@ -81,6 +87,8 @@ private:
     Board board_;
     std::array<Player, 2> players_;
     std::vector<Domino> boneyard_;
+    int target_score_ = 150;
+    MatchEnd match_end_ = MatchEnd::finish_round;
     Phase phase_ = Phase::awaiting_deal;
     std::optional<Seat> next_seat_;
     bool previous_pass_ = false;

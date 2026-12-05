@@ -51,9 +51,13 @@ std::array<bool, directions.size()> canonical_directions(const Board& board) {
 
 }  // namespace
 
-Game::Game(int first_score, int second_score, std::optional<Seat> next_opener) : next_seat_(next_opener) {
+Game::Game(int first_score, int second_score, std::optional<Seat> next_opener, int target,
+           MatchEnd match_end)
+    : target_score_(target), match_end_(match_end), next_seat_(next_opener) {
+    if (!supported_target(target)) throw std::invalid_argument("Target score must be 150, 200, or 250");
     if (first_score < 0 || second_score < 0 ||
-        (std::max(first_score, second_score) >= 150 && first_score != second_score)) {
+        (std::max(first_score, second_score) >= target_score_ &&
+         (match_end_ == MatchEnd::immediate || first_score != second_score))) {
         throw std::invalid_argument("Starting scores must describe an unfinished game");
     }
     players_[0].score = first_score;
@@ -291,7 +295,9 @@ TurnResult Game::play_move(Seat seat, Move move, Board next) {
     result.actor = seat;
     result.placement = move;
     result.play_points = points;
-    if (current.hand.empty()) {
+    if (match_end_ == MatchEnd::immediate && current.score >= target_score_) {
+        phase_ = Phase::match_complete;
+    } else if (current.hand.empty()) {
         result.round = settle(RoundEnd::dominoes, seat);
     }
     return result;
@@ -311,7 +317,7 @@ RoundResult Game::settle(RoundEnd reason, Seat actor) {
     players_[static_cast<std::size_t>(recipient)].score += bonus;
     const int first = players_[0].score;
     const int second = players_[1].score;
-    phase_ = std::max(first, second) >= 150 && first != second
+    phase_ = std::max(first, second) >= target_score_ && first != second
                  ? Phase::match_complete : Phase::awaiting_deal;
     next_seat_ = reason == RoundEnd::dominoes ? std::optional{actor} : std::nullopt;
     return {reason, bonus > 0 ? std::optional{recipient} : std::nullopt, bonus};

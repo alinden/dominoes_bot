@@ -1,4 +1,4 @@
-import type { GameOverview, GameState, Reply, Request, ReviewState } from './protocol';
+import type { GameEnding, GameOverview, GameState, OpeningAnalysis, Reply, Request, ReviewState } from './protocol';
 
 interface Engine {
   cwrap(name: string, result: string | null, args: string[]): (...values: (number | string)[]) => unknown;
@@ -8,12 +8,13 @@ interface Engine {
 }
 
 let engine: Engine | undefined;
-let modelsLoaded = false;
+let loadedEnding: GameEnding | undefined;
 let debug = false;
 
-async function loadModels(engine: Engine, engineUrl: string) {
+async function loadModels(engine: Engine, engineUrl: string, ending: GameEnding) {
+  const assetRoot = ending === 'immediate' ? new URL('immediate/', engineUrl) : engineUrl;
   const weights = await Promise.all(['opening.weights', 'specialist.weights', 'late.weights', 'win-probability.txt'].map(async (name) => {
-    const response = await fetch(new URL(name, engineUrl));
+    const response = await fetch(new URL(name, assetRoot));
     if (!response.ok) throw new Error(`Could not load ${name}.`);
     return new Uint8Array(await response.arrayBuffer());
   }));
@@ -26,10 +27,12 @@ async function loadModels(engine: Engine, engineUrl: string) {
       engine.HEAPU8.set(bytes, pointer);
       engine.HEAPU8[pointer + bytes.length] = 0;
     }
-    if (!engine.cwrap('load_neural_models', 'number', ['number', 'number', 'number', 'number'])(...pointers)) {
+    if (!engine.cwrap('load_neural_models', 'number', Array(5).fill('number'))(
+      ...pointers, Number(ending === 'immediate'),
+    )) {
       throw new Error('The neural weights or win-probability table could not be loaded.');
     }
-    modelsLoaded = true;
+    loadedEnding = ending;
   } finally {
     for (const pointer of pointers) engine._free(pointer);
   }
@@ -39,15 +42,30 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
   const send = (reply: Reply) => self.postMessage(reply);
   try {
     let accepted = true;
-    if (data.type === 'start' || data.type === 'review-deep' || data.type === 'overview-scan') {
+    if (data.type === 'start' || data.type === 'analyze-position' ||
+        data.type === 'review-deep' || data.type === 'overview-scan') {
       const { engineUrl } = data;
       if (!engine) {
         const { default: createEngine } = await import(/* @vite-ignore */ engineUrl);
         engine = await createEngine({
           locateFile: (file: string) => new URL(file, engineUrl).href,
+          onPositionDepth: (json: string) => send({ opening: JSON.parse(json), progress: true }),
         }) as Engine;
       }
-      if (!modelsLoaded) await loadModels(engine, engineUrl);
+      const ending = data.type === 'start' ? data.settings.ending
+        : data.type === 'analyze-position' ? data.ending
+        : /^target\s+\d+\s+immediate\s/.test(data.history) ? 'immediate' : 'finish-round';
+      if (loadedEnding !== ending) await loadModels(engine, engineUrl, ending);
+      if (data.type === 'analyze-position') {
+        const result = engine.cwrap('analyze_position', 'string',
+          ['number', 'number', 'number', 'string', 'string', 'number', 'number', 'number'])(
+          data.target, ...data.scores, data.hand.join(' '), data.history.flat().join(' '),
+          data.opener, data.mode, data.comparisonDepth,
+        );
+        if (!result) throw new Error('Could not read this position.');
+        send({ opening: JSON.parse(String(result)) as OpeningAnalysis });
+        return;
+      }
       if (data.type === 'overview-scan') {
         if (!engine.cwrap('load_review_history', 'number', ['string'])(data.history)) {
           throw new Error('Could not load the game for analysis.');
@@ -72,7 +90,9 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         return;
       }
       if (data.type === 'review-deep') {
-        if (!engine.cwrap('analyze_review', 'number', ['string', 'number'])(data.history, data.index)) {
+        if (!engine.cwrap('analyze_review', 'number', ['string', 'number'])(
+          data.history, data.index,
+        )) {
           throw new Error('Could not reconstruct this turn for analysis.');
         }
         const json = engine.cwrap('review_state', 'string', [])();
@@ -81,8 +101,8 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
       }
       const { settings, seed } = data;
       debug = data.debug;
-      engine.cwrap('start_game', null, ['number', 'number', 'number'])(
-        seed, { full: 0, fast: 1, easy: 2 }[settings.strength], Number(debug),
+      engine.cwrap('start_game', null, ['number', 'number', 'number', 'number'])(
+        seed, Number(settings.strength === 'fast'), Number(debug), settings.target,
       );
     } else {
       if (!engine) throw new Error('Start a game first.');

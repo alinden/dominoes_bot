@@ -230,8 +230,12 @@ bool label(const Position& position, std::size_t breadth, int seconds, std::mt19
                  << ",\"depthBound\":" << search.depth;
             if (options.leaf_value) rows << ",\"leafTiles\":" << options.leaf_tiles;
             if (options.round_value) rows << ",\"targetKind\":\"win_probability_signed\"";
+            if (game.target_score() != 150) rows << ",\"targetScore\":" << game.target_score();
+            if (game.match_end() == MatchEnd::immediate) {
+                rows << ",\"matchEnding\":\"immediate\",\"moveEndsGame\":" << (after.winner() ? "true" : "false");
+            }
             rows << ",\"drawOrders\":" << worlds.size() << ",\"allDrawOrders\":" << (worlds.size() == order_count ? "true" : "false")
-                 << ",\"moveEndsRound\":" << (event.round ? "true" : "false") << ",\"before\":";
+                 << ",\"moveEndsRound\":" << (event.round || after.winner() ? "true" : "false") << ",\"before\":";
             write_state(rows, parent);
             rows << ",\"after\":";
             write_state(rows, after);
@@ -279,7 +283,7 @@ bool can_jam(const Game& game, const std::vector<Action>& legal) {
     const auto jams = std::ranges::count_if(legal, [&](const Action& action) {
         auto next = game;
         const auto result = next.apply(action, DrawEvidence::omit).value();
-        return !result.round && next.legal_moves().empty();
+        return !result.round && !next.winner() && next.legal_moves().empty();
     });
     return jams > 0 && static_cast<std::size_t>(jams) < legal.size();
 }
@@ -349,6 +353,43 @@ Game game_with_target_score(int seed, std::size_t group) {
     const int opening = std::uniform_int_distribution<int>(0, 2)(random);
     const auto opener = opening < 2 ? std::optional{static_cast<Seat>(opening)} : std::nullopt;
     return seed % 2 ? Game(high, low, opener) : Game(low, high, opener);
+}
+
+constexpr std::array<std::string_view, 3> early_250_groups{
+    "both below 100, close", "both below 100, lead", "one below 100",
+};
+
+std::optional<std::size_t> early_250_group(const Game& game) {
+    const auto [low, high] = std::minmax(game.player(Seat::first).score, game.player(Seat::second).score);
+    if (low >= 100) return std::nullopt;
+    if (high >= 100) return 2;
+    return high - low <= 20 ? 0 : 1;
+}
+
+Game game_with_early_250_scores(int seed, std::size_t group) {
+    std::mt19937 random(static_cast<unsigned>(seed) ^ 0x8f84cb01U);
+    const auto points = [&](int low, int high) {
+        return 5 * std::uniform_int_distribution<int>(low / 5, high / 5)(random);
+    };
+    const int low = group == 2 ? points(10, 65) : points(0, 40);
+    const int high = group == 0 ? low + points(0, 15)
+        : group == 1 ? low + points(25, std::min(65, 95 - low)) : points(100, 175);
+    const auto opening = std::uniform_int_distribution<int>(0, 2)(random);
+    const auto opener = opening < 2 ? std::optional{static_cast<Seat>(opening)} : std::nullopt;
+    return seed % 2 ? Game(high, low, opener, 250) : Game(low, high, opener, 250);
+}
+
+Game game_with_immediate_250_scores(int seed) {
+    std::mt19937 random(static_cast<unsigned>(seed) ^ 0x8f84cb01U);
+    const auto points = [&](int low, int high) {
+        return 5 * std::uniform_int_distribution<int>(low / 5, high / 5)(random);
+    };
+    const int high = seed % 3 == 0 ? points(180, 240) : points(0, 220);
+    const int low = seed % 3 == 0 ? points(high - 35, high) : points(0, high);
+    const int opening = std::uniform_int_distribution<int>(0, 2)(random);
+    const auto opener = opening < 2 ? std::optional{static_cast<Seat>(opening)} : std::nullopt;
+    return seed % 2 ? Game(high, low, opener, 250, MatchEnd::immediate)
+                    : Game(low, high, opener, 250, MatchEnd::immediate);
 }
 
 std::string decision_key(const Game& game) {
@@ -423,29 +464,43 @@ void benchmark_generated(const Position& position, int breadth, int seconds, std
 void generate_positions(int limit, int draws_per_hand, int seconds, int first_seed, int max_hands,
                         const GenerationBand* band = nullptr,
                         const SettlementSearchOptions& default_options = {},
-                        const char* excluded_boards = nullptr) {
+                        const char* excluded_boards = nullptr, bool early_250 = false,
+                        MatchEnd match_end = MatchEnd::finish_round,
+                        std::optional<std::array<int, 4>> completed_categories = std::nullopt) {
     const auto first_early = band ? band->first_placed : 13;
     const auto last_early = band ? band->last_placed : Domino::tile_count;
     std::vector<int> quotas{limit / 10, limit / 5, limit / 4, limit - limit / 10 - limit / 5 - limit / 4};
+    if (completed_categories) {
+        for (std::size_t i = 0; i < quotas.size(); ++i) {
+            const int completed = (*completed_categories)[i];
+            if (completed < 0 || completed > quotas[i]) {
+                throw std::runtime_error("Invalid completed category count");
+            }
+            quotas[i] -= completed;
+            limit -= completed;
+        }
+    }
     if (band) {
         const int span = static_cast<int>(last_early - first_early + 1);
         quotas.assign(span, limit / span);
         for (int i = 0; i < limit % span; ++i) ++quotas[i];
     }
     const bool target_scores = band && band->target_scores;
-    if (target_scores) {
+    const auto group_count = static_cast<int>(early_250 ? early_250_groups.size() : score_groups.size());
+    if (target_scores || early_250) {
         std::vector<int> split;
         for (int total : quotas) {
-            for (int group = 0; group < static_cast<int>(score_groups.size()); ++group) {
-                split.push_back(total / score_groups.size() + (group < total % static_cast<int>(score_groups.size())));
+            for (int group = 0; group < group_count; ++group) {
+                split.push_back(total / group_count + (group < total % group_count));
             }
         }
         quotas = std::move(split);
     }
     const auto band_index = [&](const Game& game) -> std::optional<std::size_t> {
         const auto tile_index = game.board().size() - first_early;
-        if (!target_scores) return tile_index;
-        if (const auto group = score_group(game)) return tile_index * score_groups.size() + *group;
+        if (!target_scores && !early_250) return tile_index;
+        const auto group = early_250 ? early_250_group(game) : score_group(game);
+        if (group) return tile_index * group_count + *group;
         return std::nullopt;
     };
     std::vector<int> counts(quotas.size());
@@ -489,8 +544,9 @@ void generate_positions(int limit, int draws_per_hand, int seconds, int first_se
     const auto deadline = band ? band->deadline : Clock::time_point::max();
     const auto* retry_only = band ? band->retry_only : nullptr;
     const auto* fast_holdout = band ? band->fast_holdout : nullptr;
+    const int seed_budget = band && match_end == MatchEnd::immediate ? 100000 : 20000;
     const int last_seed = fast_holdout ? std::get<0>(fast_holdout->rbegin()->first)
-        : retry_only ? std::get<0>(*retry_only->rbegin()) : first_seed + 19999;
+        : retry_only ? std::get<0>(*retry_only->rbegin()) : first_seed + seed_budget - 1;
     if (fast_holdout) std::cout << "seed,turn,model,tile,direction,depth,timed_out,milliseconds\n";
     for (int seed = first_seed; seed <= last_seed && accepted < limit && Clock::now() < deadline; ++seed) {
         if (fast_holdout) {
@@ -498,7 +554,10 @@ void generate_positions(int limit, int draws_per_hand, int seconds, int first_se
             if (next == fast_holdout->end()) break;
             seed = std::get<0>(next->first);
         }
-        Game game = target_scores ? game_with_target_score(seed, (seed - first_seed) % score_groups.size()) : Game{};
+        const auto group = static_cast<std::size_t>((seed - first_seed) % group_count);
+        Game game = match_end == MatchEnd::immediate ? game_with_immediate_250_scores(seed)
+                  : early_250 ? game_with_early_250_scores(seed, group)
+                              : target_scores ? game_with_target_score(seed, group) : Game{};
         std::mt19937 random(seed);
         std::vector<std::pair<Position, Category>> round;
         std::array<std::optional<HandCandidates>, 2> beliefs;
@@ -521,7 +580,7 @@ void generate_positions(int limit, int draws_per_hand, int seconds, int first_se
             const bool eligible = band ? placed >= first_early && placed <= last_early
                                        : game.boneyard().size() <= 6 && placed >= 13;
             const auto quota = band && eligible ? band_index(game) : std::nullopt;
-            if (seat && legal.size() > 1 && eligible &&
+            if (seat && legal.size() > 1 && eligible && (!early_250 || early_250_group(game)) &&
                 (!band || (quota && counts[*quota] < quotas[*quota]))) {
                 const auto size = game.player(*seat).hand.size();
                 const auto category = size <= 2 ? Category::domino
@@ -543,7 +602,7 @@ void generate_positions(int limit, int draws_per_hand, int seconds, int first_se
             for (auto& belief : beliefs) {
                 if (belief) belief->observe(game, result);
             }
-            if (!result.round) continue;
+            if (!result.round && !game.winner()) continue;
             std::shuffle(round.begin(), round.end(), random);
             for (auto& [position, category] : round) {
                 if (Clock::now() >= deadline) break;
@@ -556,11 +615,13 @@ void generate_positions(int limit, int draws_per_hand, int seconds, int first_se
                     ++accepted;
                     continue;
                 }
-                if (result.round->reason == RoundEnd::locked && position.game.boneyard().empty()) {
+                if (result.round && result.round->reason == RoundEnd::locked &&
+                    position.game.boneyard().empty()) {
                     category = Category::lock;
                 }
                 const auto placed = position.game.board().size();
-                const auto index = band ? band_index(position.game).value() : static_cast<std::size_t>(category);
+                auto index = band ? band_index(position.game).value() : static_cast<std::size_t>(category);
+                if (early_250 && !band) index = index * group_count + early_250_group(position.game).value();
                 if (counts[index] == quotas[index]) continue;
                 auto key = band && band->distinct_decisions
                     ? decision_key(position.game) : board_key(position.game.board());
@@ -616,8 +677,11 @@ void generate_positions(int limit, int draws_per_hand, int seconds, int first_se
                   << timeouts << " timeouts\n";
     }
     for (std::size_t i = 0; i < counts.size(); ++i) {
-        if (target_scores) {
-            std::cerr << (i / score_groups.size() + first_early) << " tiles placed, " << score_groups[i % score_groups.size()];
+        if (band && (target_scores || early_250)) {
+            const auto& groups = early_250 ? early_250_groups : score_groups;
+            std::cerr << (i / group_count + first_early) << " tiles placed, " << groups[i % group_count];
+        } else if (early_250) {
+            std::cerr << categories[i / early_250_groups.size()] << ", " << early_250_groups[i % early_250_groups.size()];
         } else if (band) std::cerr << (i + first_early) << " tiles placed";
         else std::cerr << categories[i];
         std::cerr << ": " << counts[i] << '\n';
@@ -741,12 +805,23 @@ int main(int argc, char** argv) {
     try {
         const std::string_view mode = argc > 1 ? argv[1] : "";
         const bool targeted_midgame = mode == "generate-win-midgame-targeted";
-        const bool win_midgame = mode == "generate-win-midgame" || targeted_midgame;
+        const bool win_midgame_250 = mode == "generate-win-midgame-250";
+        const bool immediate_midgame = mode == "generate-win-midgame-250-immediate";
+        const bool win_midgame = mode == "generate-win-midgame" || targeted_midgame ||
+                                 win_midgame_250 || immediate_midgame;
         const bool targeted_opening = mode == "generate-win-opening-targeted";
-        const bool win_opening = mode == "generate-win-opening" || targeted_opening;
-        if ((mode == "generate-win-late" && (argc == 9 || argc == 10)) ||
-            (win_midgame && (argc == 10 || (targeted_midgame && argc == 11))) ||
-            (win_opening && (argc == 10 || (targeted_opening && argc == 11)))) {
+        const bool win_opening_250 = mode == "generate-win-opening-250";
+        const bool immediate_opening = mode == "generate-win-opening-250-immediate";
+        const bool win_opening = mode == "generate-win-opening" || targeted_opening ||
+                                 win_opening_250 || immediate_opening;
+        const bool win_late_250 = mode == "generate-win-late-250";
+        const bool immediate = mode == "generate-win-late-250-immediate";
+        const bool resume_immediate = immediate && argc == 14;
+        if (((mode == "generate-win-late" || win_late_250 || immediate) && (argc == 9 || argc == 10)) ||
+            resume_immediate ||
+            (win_midgame && (argc == 10 || ((targeted_midgame || win_midgame_250 || immediate_midgame) && argc == 11))) ||
+            (win_opening && (argc == 10 ||
+                             ((targeted_opening || win_opening_250 || immediate_opening) && argc == 11)))) {
             const int count = std::stoi(argv[2]);
             const int draws = std::stoi(argv[3]);
             const int seconds = std::stoi(argv[4]);
@@ -755,7 +830,9 @@ int main(int argc, char** argv) {
             if (count < 1 || draws < 1 || seconds < 1 || seed < 0 || seed > 2000000000 || hands < 1) {
                 throw std::runtime_error("Invalid win-probability generation arguments");
             }
-            const WinProbability table(argv[7]);
+            const auto match_end = immediate || immediate_midgame || immediate_opening
+                ? MatchEnd::immediate : MatchEnd::finish_round;
+            const WinProbability table(argv[7], match_end);
             if (win_opening) {
                 const ValueOrder opening_ordering(argv[8]);
                 const ValueOrder midgame(argv[9]);
@@ -769,8 +846,9 @@ int main(int argc, char** argv) {
                 GenerationBand band{{{"win-opening", options, {}, true}}, 0, 0, false, 0, 5};
                 band.distinct_decisions = true;
                 band.target_scores = targeted_opening;
-                if (targeted_opening && argc == 11) band.excluded_boards = argv[10];
-                generate_positions(count, draws, seconds, seed, hands, &band);
+                if (argc == 11) band.excluded_boards = argv[10];
+                generate_positions(count, draws, seconds, seed, hands, &band, {}, nullptr,
+                                   win_opening_250, match_end);
                 return 0;
             }
             const ValueOrder late_ordering(argv[8]);
@@ -784,12 +862,18 @@ int main(int argc, char** argv) {
                 options.phases = phases;
                 GenerationBand band{{{"win-midgame", options, {}, true}}};
                 band.target_scores = targeted_midgame;
-                if (targeted_midgame && argc == 11) band.excluded_boards = argv[10];
-                generate_positions(count, draws, seconds, seed, hands, &band);
+                if (argc == 11) band.excluded_boards = argv[10];
+                generate_positions(count, draws, seconds, seed, hands, &band, {}, nullptr,
+                                   win_midgame_250, match_end);
                 return 0;
             }
+            std::optional<std::array<int, 4>> completed_categories;
+            if (resume_immediate) {
+                completed_categories = std::array{std::stoi(argv[10]), std::stoi(argv[11]),
+                                                  std::stoi(argv[12]), std::stoi(argv[13])};
+            }
             generate_positions(count, draws, seconds, seed, hands, nullptr, options,
-                               argc == 10 ? argv[9] : nullptr);
+                               argc >= 10 ? argv[9] : nullptr, win_late_250, match_end, completed_categories);
             return 0;
         }
         if ((mode == "benchmark-leaves" && argc == 8) ||

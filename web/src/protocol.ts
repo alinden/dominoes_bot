@@ -1,5 +1,10 @@
+export type TargetScore = 150 | 200 | 250;
+export type GameEnding = 'finish-round' | 'immediate';
+
 export interface Settings {
-  strength: 'easy' | 'fast' | 'full';
+  target: TargetScore;
+  ending: GameEnding;
+  strength: 'fast' | 'full';
   bestOf: number;
 }
 
@@ -8,7 +13,15 @@ export type Action = [tile: number, direction: number];
 // Round-end frames follow the action with this turn index.
 export const roundEndFrame = (turn: number) => -turn - 1;
 
-export interface GameState {
+export interface BoardPosition {
+  spinner: number;
+  lastPlayed: number;
+  chains: [number, number][][];
+}
+
+export interface GameState extends BoardPosition {
+  target: TargetScore;
+  ending: GameEnding;
   phase: number;
   active: number;
   winner: number;
@@ -24,9 +37,6 @@ export interface GameState {
   humanHand: number[];
   botHand: number[];
   boneyard: number;
-  spinner: number;
-  lastPlayed: number;
-  chains: [number, number][][];
   actions: Action[];
   boardMoves: Action[];
 }
@@ -37,6 +47,7 @@ export interface ReviewState {
   decisions: number[];
   depth: number;
   canDeepen: boolean;
+  inferredMoves?: number;
   settled: boolean;
   actor: number;
   ranked: boolean;
@@ -58,8 +69,24 @@ export interface OverviewDecision {
   gap: number;
 }
 
+export interface OpeningAnalysis {
+  frames: (BoardPosition | null)[];
+  active: number;
+  scores: [number, number];
+  placements: Action[];
+  canDraw: boolean;
+  drawTiles: number[];
+  depth: number;
+  canDeepen: boolean;
+  inferredMoves?: number;
+  moves: { tile: number; direction: number; winChance: number }[];
+}
+
 export type Request =
   | { type: 'start'; engineUrl: string; settings: Settings; seed: number; debug: boolean }
+  | ({ type: 'analyze-position'; engineUrl: string; scores: [number, number]; hand: number[];
+        history: Action[]; opener: number; mode: 0 | 1 | 2; comparisonDepth: number }
+      & Pick<Settings, 'target' | 'ending'>)
   | { type: 'advance' }
   | { type: 'review' | 'review-step'; index: number }
   | { type: 'review-deep'; index: number; engineUrl: string; history: string }
@@ -69,6 +96,7 @@ export type Request =
 
 export type Reply =
   | { state: GameState; accepted: boolean; action: Request['type'] }
+  | { opening: OpeningAnalysis; progress?: true }
   | { review: ReviewState; index: number; history?: string }
   | { overview: GameOverview; history: string }
   | { overviewRechecksRemaining: number }

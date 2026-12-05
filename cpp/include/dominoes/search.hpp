@@ -74,7 +74,8 @@ std::vector<ScoredAction> score_sampled_actions(
 TimedSearchResult search_until(
     const Game& position, Seat perspective, int max_depth, std::span<const SearchSample> samples,
     std::chrono::steady_clock::time_point deadline, std::size_t workers = 1,
-    const SettlementSearchOptions& options = {{}, false});
+    const SettlementSearchOptions& options = {{}, false},
+    const std::function<void(const TimedSearchResult&)>& completed = {});
 
 // One depth pass bounded by the remaining round, with no partial scores on timeout.
 TimedSearchResult search_to_round_end(

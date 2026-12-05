@@ -1,4 +1,6 @@
 #include "dominoes/game.hpp"
+#include "dominoes/score_projection.hpp"
+#include "dominoes/win_probability.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -6,6 +8,7 @@
 #include <numeric>
 #include <random>
 #include <stdexcept>
+#include <sstream>
 
 using namespace dominoes;
 
@@ -19,6 +22,24 @@ void check(bool condition, const char* message) {
 
 Seat opponent(Seat seat) {
     return seat == Seat::first ? Seat::second : Seat::first;
+}
+
+void check_immediate_finish() {
+    auto tiles = Domino::all();
+    std::swap(tiles[7], tiles[20]);
+    for (int start : {235, 240, 245}) {
+        Game game(100, start, std::nullopt, 250, MatchEnd::immediate);
+        check(game.deal(tiles), "accept the immediate-finish deal");
+        const auto result = game.apply(PlayHighestDouble{}).value();
+        check(result.play_points == 10 && !result.round, "the opening scores without a settlement");
+        check(game.player(Seat::second).score == start + 10, "award the board points");
+        if (start >= 240) {
+            check(game.winner() == Seat::second && game.legal_actions().empty() &&
+                      !game.deal(tiles), "an exact hit or overshoot ends the game immediately");
+        } else {
+            check(game.active_seat() == Seat::first, "a score below target continues the round");
+        }
+    }
 }
 
 void check_opening_and_draws() {
@@ -77,19 +98,57 @@ void check_opening_and_draws() {
           "a legal noncanonical direction can still be played");
 }
 
+void check_250_target() {
+    auto tiles = Domino::all();
+    std::swap(tiles[7], tiles[20]);
+    Game game(100, 240, std::nullopt, 250);
+    check(game.deal(tiles), "accept a 250-point deal");
+    const auto opening = game.apply(PlayHighestDouble{}).value();
+    check(opening.play_points == 10 && game.player(Seat::second).score == 250 &&
+              game.phase() == Phase::playing && !game.winner(),
+          "reaching exactly 250 mid-round must leave play active");
+
+    Game tied(255, 255, Seat::first, 250);
+    check(tied.deal(tiles) && tied.active_seat() == Seat::first && !tied.winner(),
+          "a tie above 250 can start another round");
+    check(project_scores_to_150(215, 160, 250) == std::array{115.0, 60.0},
+          "near the finish, share the same points-remaining features");
+    check(project_scores_to_150(80, 30, 250) == std::array{50.0 * (150.0 / 220.0), 0.0},
+          "earlier scores project into the existing feature range");
+}
+
+void check_250_calibration() {
+    std::stringstream values;
+    for (int cell = 0; cell < 3 * 30 * 30; ++cell) values << "0.5 ";
+    const WinProbability probability(values);
+    constexpr std::array expected{0.785, 0.640, 0.715};
+    for (std::size_t opener = 0; opener < expected.size(); ++opener) {
+        const double score = probability.estimate(100, 50, 250, opener);
+        check(std::abs((score + 1) / 2 - expected[opener]) < 1e-12, "use the observed calibration point");
+        check(std::abs(probability.estimate(50, 100, 250, opener == 2 ? 2 : 1 - opener) + score) < 1e-12,
+              "mirror the calibration when the seats swap");
+        check(probability.estimate(0, 0, 250, opener) == 0 &&
+                  probability.estimate(150, 100, 250, opener) == 0 &&
+                  probability.estimate(100, 50, 150, opener) == 0,
+              "keep even scores, direct mappings, and 150-point games unchanged");
+        check(std::abs(probability.estimate(125, 75, 250, opener) - score / 2) < 1e-12,
+              "taper the correction into nearby score pairs");
+    }
+}
+
 int remaining_pips(const Game& game, Seat seat) {
     const auto& hand = game.player(seat).hand;
     return std::accumulate(hand.begin(), hand.end(), 0,
                            [](int total, Domino tile) { return total + tile.pip_total(); });
 }
 
-void check_complete_matches() {
+void check_complete_matches(int target) {
     std::mt19937 random(12345);
     bool saw_lock = false;
     bool saw_dominoes = false;
     bool saw_mid_round_threshold = false;
     for (int match = 0; match < 20; ++match) {
-        Game game;
+        Game game(0, 0, std::nullopt, target);
         std::optional<Seat> next_opener;
         bool previous_pass = false;
         for (int turn = 0; turn < 2000 && !game.winner(); ++turn) {
@@ -123,14 +182,14 @@ void check_complete_matches() {
                 check(result.round->bonus == bonus &&
                           result.round->bonus_recipient == (bonus ? std::optional{recipient} : std::nullopt),
                       "round settlement awards the rounded bonus to the correct seat");
-                const bool finished = std::max(first, second) >= 150 && first != second;
+                const bool finished = std::max(first, second) >= target && first != second;
                 check(game.phase() == (finished ? Phase::match_complete : Phase::awaiting_deal),
-                      "a settled score of at least 150 and a lead wins the match");
+                      "a settled score of at least the target and a lead wins the match");
                 next_opener = locked ? std::nullopt : std::optional{actor};
             } else {
                 check(!(pass && previous_pass), "the second consecutive pass must end the round");
-                saw_mid_round_threshold |= std::max(first, second) >= 150;
-                check(!game.winner(), "crossing 150 during play does not end the match");
+                saw_mid_round_threshold |= std::max(first, second) >= target;
+                check(!game.winner(), "crossing the target during play does not end the match");
             }
             check(game.board().size() + game.boneyard().size() + game.player(Seat::first).hand.size() +
                       game.player(Seat::second).hand.size() == Domino::tile_count,
@@ -149,7 +208,12 @@ void check_complete_matches() {
 int main() {
     try {
         check_opening_and_draws();
-        check_complete_matches();
+        check_immediate_finish();
+        check_250_target();
+        check_250_calibration();
+        check_complete_matches(150);
+        check_complete_matches(200);
+        check_complete_matches(250);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

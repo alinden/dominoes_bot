@@ -2,9 +2,9 @@ Beats you at dominoes.
 
 **[bonefishdominoes.com](https://bonefishdominoes.com/)**
 
-It plays two-player All Fives. A game ends after round scoring when one
-player has at least 150 points and leads. A tie starts another round, even
-above 150. The browser runs the engine and its neural models on your device.
+It plays two-player All Fives to 150 or 250 points. A game ends after round
+scoring when one player reaches the target and leads. A tie starts another
+round, even above the target. The browser runs the engine and its neural models on your device.
 
 ## How the AI works
 
@@ -60,7 +60,10 @@ During play, the networks order promising moves so search can find useful
 bounds sooner. They also estimate the value of a position when search reaches
 its depth limit. At round settlement, the browser looks up the estimated
 probability of winning the game from the settled scores and the next opening
-rule. Game review uses the same win-probability scale.
+rule. Game review uses the same win-probability scale. The 250-point
+variant uses provisional values from the 150-point table and networks,
+projecting the scores into the range they were trained on. Its win-probability
+table uses a local self-play correction around 100–50.
 
 ## Architecture
 
@@ -100,17 +103,20 @@ To build from source, install CMake and a C++20 compiler. From the repo root:
 cmake -S cpp -B cpp/build/release -DCMAKE_BUILD_TYPE=Release
 cmake --build cpp/build/release --parallel
 ctest --test-dir cpp/build/release --output-on-failure
-mkdir -p web/public/engine
+mkdir -p web/public/engine/immediate
 for asset in opening.weights specialist.weights late.weights win-probability.txt; do
   curl -fsSL "https://bonefishdominoes.com/engine/$asset" \
     -o "web/public/engine/$asset"
+  curl -fsSL "https://bonefishdominoes.com/engine/immediate/$asset" \
+    -o "web/public/engine/immediate/$asset"
 done
 ./cpp/build/release/bonefish-dominoes --fast
 ```
 
-`--fast`, `--full-strength`, and `--easy` share the browser's neural
+`--fast` and `--full-strength` share the browser's neural
 models, win-probability scoring, inference, and search presets. The
-terminal shows moves as soon as search finishes. Use `--model-dir DIR`
+terminal shows moves as soon as search finishes. Use `--target 250` to
+play to 250 points. Use `--model-dir DIR`
 to select another model bundle, or `--workers N` to run native search
 with more than one worker. Type `h` for controls.
 
@@ -161,15 +167,17 @@ npm --prefix web run dev
 ```
 
 Fast and Full Strength use a nominal breadth of 64 sampled worlds. Fast
-searches to depth 9 with a two-second cap. Full Strength uses depth 17
-through five tiles and searches toward round settlement from six onward
-with a 10-second move cap. Regular hand inference considers up to 1,000
+searches toward round settlement with 10 seconds for an opening choice
+and two seconds for other moves. Full Strength uses 30 seconds for an
+opening choice and 10 seconds for other moves. If Full Strength's initial worlds settle early, it tries wider samples
+when they can be drawn from the same hand estimates. Regular hand inference considers up to 1,000
 hands, with a two-second cap for Fast and a 10-second cap for Full Strength.
 Sampled-hand inference can spend up to two more seconds on pending moves.
 
 In Fast and Full Strength, the move timer starts after inference. Search time
-counts toward the wait before a move is shown, which is two seconds for Fast
-and 10 seconds for Full Strength. Draws and placements with only one legal end
+counts toward the wait before a move is shown. Fast uses 10 seconds for
+opening choices and two seconds on later turns. Full Strength uses 30 seconds
+for opening choices and 10 seconds on later turns. Draws and placements with only one legal end
 after drawing use a short pause. Forced passes and dominoes placements have
 no fixed wait.
 

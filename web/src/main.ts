@@ -1,10 +1,11 @@
 import './style.css';
-import { previewBoardMove, renderBoard } from './board-view';
+import { previewBoardMove, renderBoard, renderBoardSnapshot } from './board-view';
 import { createBoardDrag } from './board-drag';
 import { createOverview } from './review-overview';
 import { readGameHistory, recordGameResult, strengths } from './game-history';
 import type { Action, GameState, Reply, Request, ReviewState, Settings } from './protocol';
 import { roundEndFrame } from './protocol';
+import { createPositionAnalysis } from './position-analysis';
 
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const boardView = get('board-view');
@@ -17,8 +18,11 @@ forcedAction.className = 'forced-action';
 const dialog = get<HTMLDialogElement>('settings');
 const settingsForm = get<HTMLFormElement>('settings-form');
 const strengthInput = settingsForm.elements.namedItem('strength') as RadioNodeList;
+const targetInput = settingsForm.elements.namedItem('target') as RadioNodeList;
+const endingInput = settingsForm.elements.namedItem('ending') as RadioNodeList;
 const bestOfInput = settingsForm.elements.namedItem('bestOf') as RadioNodeList;
 const next = get<HTMLButtonElement>('next-game');
+const newSeries = get<HTMLButtonElement>('new-series');
 const reviewButton = document.createElement('button');
 reviewButton.type = 'button';
 reviewButton.textContent = 'Analyze game';
@@ -100,7 +104,9 @@ function updateControls() {
 
 function render(position: GameState, review = false) {
   get('series').textContent = `Best of ${settings.bestOf} · Game ${game} · You ${wins[0]} / Bonefish ${wins[1]}`;
-  get('model-label').textContent = { easy: 'Easy', fast: 'Fast', full: 'Full strength' }[settings.strength];
+  const strength = settings.strength === 'fast' ? 'Fast' : 'Full strength';
+  const ending = position.ending === 'immediate' ? 'Standard' : 'Finish Round';
+  get('model-label').textContent = `${strength} · Play to ${position.target} · ${ending}`;
   boardView.classList.toggle('round-ended', position.roundEnded);
   renderBoard(boardView, position, review);
   if (review) {
@@ -159,10 +165,12 @@ function queueAdvance(message: string, delay: number) {
 
 function showResult() {
   if (!state) return;
-  status.textContent = seriesComplete()
+  const complete = seriesComplete();
+  status.textContent = complete
     ? state.winner === 0 ? 'You win the series.' : 'Bonefish wins the series.'
     : state.winner === 0 ? 'You win this game.' : 'Bonefish wins this game.';
-  next.hidden = seriesComplete();
+  next.hidden = complete;
+  newSeries.hidden = !complete;
   boardView.querySelector('.human-hand')?.append(reviewButton);
 }
 
@@ -293,6 +301,7 @@ function renderReview(position: ReviewState, index: number) {
   reviewStatus.textContent = moves.length > 1 && depth > 0
     ? position.settled ? 'Depth: end of round'
       : `Depth: ${depth}${done ? '' : ' · Analyzing…'}` : '';
+  if (position.inferredMoves) reviewStatus.textContent += ' · With hand inference';
 }
 
 function stopDeepReview() {
@@ -333,7 +342,7 @@ function openReplayTurn(index: number) {
 function openOverview() {
   resetDeepReview();
   reviewIndex = renderedReviewIndex = undefined;
-  next.hidden = notice.hidden = status.hidden = true;
+  newSeries.hidden = next.hidden = notice.hidden = status.hidden = true;
   reviewPanel.hidden = true;
   overviewPanel.hidden = false;
   if (state) render(state);
@@ -387,6 +396,7 @@ function recordDecision(index: number, review: ReviewState) {
 }
 
 function receive(reply: Reply) {
+  if ('opening' in reply) return;
   if ('overviewRechecksRemaining' in reply) return;
   if ('overview' in reply) {
     overviewPending = false;
@@ -439,7 +449,7 @@ function receive(reply: Reply) {
   if (state.winner >= 0 && !state.pendingInference && !gameRecorded) {
     gameRecorded = true;
     wins[state.winner]++;
-    recordGameResult(settings.strength, state.winner === 0);
+    recordGameResult(state.target, state.ending, settings.strength, state.winner === 0);
   }
   render(state);
 
@@ -450,8 +460,7 @@ function receive(reply: Reply) {
   } else if (state.phase === 0) queueAdvance('Dealing the next round…', state.roundEnded ? 5000 : 950);
   else if (state.phase === 1) queueAdvance('First turn, playing the highest double…', 1500);
   else if (state.active === 1) {
-    queueAdvance(state.inferenceTimedOut ? 'Hand inference timed out. Thinking...' : 'Thinking...',
-      settings.strength === 'easy' ? 450 : 0);
+    queueAdvance(state.inferenceTimedOut ? 'Hand inference timed out. Thinking...' : 'Thinking...', 0);
   }
   else status.textContent = 'Your turn.';
   updateControls();
@@ -479,7 +488,7 @@ function startGame() {
   closeReview();
   boardView.replaceChildren();
   notice.textContent = '';
-  next.hidden = true;
+  newSeries.hidden = next.hidden = true;
   status.textContent = 'Loading...';
   send({ type: 'start', settings, engineUrl, debug, seed: crypto.getRandomValues(new Uint32Array(1))[0] });
 }
@@ -493,16 +502,83 @@ function submitAction(action: Action) {
 
 function readSettings(): Settings {
   return {
-    strength: strengths.find((strength) => strength === strengthInput.value) ?? 'fast',
+    strength: strengthInput.value === 'full' ? 'full' : 'fast',
     bestOf: Number(bestOfInput.value),
+    target: targetInput.value === '250' ? 250 : targetInput.value === '200' ? 200 : 150,
+    ending: endingInput.value === 'immediate' ? 'immediate' : 'finish-round',
   };
+}
+
+const settingsStorageKey = 'bonefish.settings';
+let hasSavedSettings = false;
+
+function loadSettings(): Settings {
+  const defaults = readSettings();
+  try {
+    const saved = JSON.parse(localStorage.getItem(settingsStorageKey) ?? 'null') as Partial<Settings> | null;
+    hasSavedSettings = saved !== null && typeof saved === 'object' && !Array.isArray(saved);
+    return {
+      target: saved?.target === 150 || saved?.target === 200 || saved?.target === 250 ? saved.target : defaults.target,
+      ending: saved?.ending === 'immediate' || saved?.ending === 'finish-round' ? saved.ending : defaults.ending,
+      strength: saved?.strength === 'fast' || saved?.strength === 'full' ? saved.strength : defaults.strength,
+      bestOf: saved?.bestOf === 1 || saved?.bestOf === 3 || saved?.bestOf === 5 ? saved.bestOf : defaults.bestOf,
+    };
+  } catch {
+    return defaults;
+  }
 }
 
 const menu = get<HTMLDetailsElement>('site-menu');
 const menuToggle = menu.querySelector('summary')!;
 const historyDialog = get<HTMLDialogElement>('history');
 const helpDialog = get<HTMLDialogElement>('help');
-const aboutDialog = get<HTMLDialogElement>('about');
+const homePage = get('home-page');
+const gamePage = get('game-page');
+const positionPage = get('position-analysis');
+const positionAnalysis = createPositionAnalysis(positionPage, engineUrl);
+function showPage() {
+  const [page, query] = location.hash.slice(1).split('?');
+  const playing = page === 'play';
+  const analyzing = page === 'analysis';
+  homePage.hidden = playing || analyzing;
+  gamePage.hidden = !playing;
+  positionPage.hidden = !analyzing;
+  menu.open = false;
+  const home = !playing && !analyzing;
+  get(home ? 'home-header' : 'game-header').append(menu);
+  get('menu-home').hidden = home;
+  if (playing && !worker) startGame();
+  if (home) {
+    const label = hasSavedSettings ? 'Selected' : 'Default';
+    const ending = settings.ending === 'immediate' ? 'Standard' : 'Finish Round';
+    const strength = settings.strength === 'full' ? 'Full Strength' : 'Fast';
+    get('home-rule-settings').textContent = `${label}: Play to ${settings.target}, ${ending}, Best of ${settings.bestOf}`;
+    get('home-strength-settings').textContent = `${label}: ${strength}`;
+    renderBoardSnapshot(get('home-board'), {
+      spinner: 14,
+      lastPlayed: 20,
+      chains: [
+        [[0, 1], [1, 1], [1, 6], [6, 3], [3, 3], [3, 5], [5, 4]],
+        [[0, 0], [0, 2], [2, 2], [2, 6], [6, 6], [6, 5], [5, 2], [2, 4]],
+        [[5, 5], [5, 0], [0, 4]],
+        [],
+      ],
+    });
+  }
+  if (analyzing) {
+    const back = get<HTMLAnchorElement>('analysis-back');
+    back.href = worker ? '#play' : '#';
+    back.textContent = worker ? 'Back to game' : 'Back to home';
+    const params = new URLSearchParams(query);
+    const target = params.get('target');
+    positionAnalysis.configure(target === '250' ? 250 : target === '200' ? 200 : 150,
+      params.get('ending') === 'immediate' ? 'immediate' : 'finish-round');
+    get('position-analysis-title').focus();
+  } else {
+    positionAnalysis.clearResults();
+  }
+}
+window.addEventListener('hashchange', showPage);
 function openMenuDialog(target: HTMLDialogElement) {
   menu.open = false;
   target.showModal();
@@ -516,7 +592,7 @@ menu.addEventListener('keydown', (event) => {
     menuToggle.focus();
   }
 });
-for (const target of [dialog, historyDialog, helpDialog, aboutDialog]) {
+for (const target of [dialog, historyDialog, helpDialog]) {
   target.addEventListener('close', () => menuToggle.focus());
   const isBackdrop = (event: MouseEvent) => {
     if (event.target !== target) return false;
@@ -531,30 +607,75 @@ for (const target of [dialog, historyDialog, helpDialog, aboutDialog]) {
   });
 }
 get('history-button').onclick = () => {
-  const totals = readGameHistory();
-  for (const strength of strengths) {
-    get(`${strength}-wins`).textContent = String(totals[strength].wins);
-    get(`${strength}-losses`).textContent = String(totals[strength].losses);
+  const results = get('history-results');
+  results.replaceChildren();
+  const strengthLabels = { easy: 'Easy', fast: 'Fast', full: 'Full strength' };
+  for (const target of [150, 200, 250] as const) {
+    for (const ending of ['finish-round', 'immediate'] as const) {
+      const totals = readGameHistory(target, ending);
+      const played = strengths.filter((strength) => totals[strength].wins || totals[strength].losses);
+      if (!played.length) continue;
+      const table = document.createElement('table');
+      table.className = 'history-table';
+      const endingLabel = ending === 'immediate' ? 'Standard' : 'Finish Round';
+      table.createCaption().textContent = `${target} points · ${endingLabel}`;
+      const header = table.createTHead().insertRow();
+      for (const label of ['Strength', 'Wins', 'Losses']) {
+        const heading = document.createElement('th');
+        heading.scope = 'col';
+        heading.textContent = label;
+        header.append(heading);
+      }
+      const body = table.createTBody();
+      for (const strength of played) {
+        const row = body.insertRow();
+        const label = document.createElement('th');
+        label.scope = 'row';
+        label.textContent = strengthLabels[strength];
+        row.append(label);
+        row.insertCell().textContent = String(totals[strength].wins);
+        row.insertCell().textContent = String(totals[strength].losses);
+      }
+      results.append(table);
+    }
   }
+  get('history-empty').hidden = results.childElementCount > 0;
   openMenuDialog(historyDialog);
 };
 get('help-button').onclick = () => openMenuDialog(helpDialog);
-get('about-button').onclick = () => openMenuDialog(aboutDialog);
 get('settings-button').onclick = () => {
   strengthInput.value = settings.strength;
   bestOfInput.value = String(settings.bestOf);
+  targetInput.value = String(settings.target);
+  endingInput.value = settings.ending;
   openMenuDialog(dialog);
 };
 get('close-settings').onclick = () => dialog.close();
+get('open-analysis').onclick = () => {
+  const { target, ending } = readSettings();
+  dialog.close();
+  location.hash = `analysis?target=${target}&ending=${ending}`;
+};
 settingsForm.onsubmit = (event) => {
   event.preventDefault();
   if (hasUnfinishedGame() && !window.confirm('End this game and start a new series?')) return;
   settings = readSettings();
+  try {
+    localStorage.setItem(settingsStorageKey, JSON.stringify(settings));
+    hasSavedSettings = true;
+  } catch {
+    // Apply the settings for this session even when storage is unavailable.
+  }
+  dialog.close();
+  startSeries();
+};
+function startSeries() {
   wins = [0, 0];
   game = 1;
-  dialog.close();
   startGame();
-};
+  location.hash = 'play';
+}
+newSeries.onclick = startSeries;
 next.onclick = () => { game++; startGame(); };
 reviewButton.onclick = openOverview;
 get('review-back-overview').onclick = openOverview;
@@ -569,7 +690,7 @@ reviewNext.onclick = () => stepReview(adjacentReview, 1);
 previousDecision.onclick = () => stepReview(adjacentDecision, -1);
 nextDecision.onclick = () => stepReview(adjacentDecision, 1);
 get('review-close').onclick = closeReview;
-deepenButton.onclick = () => {
+function startReviewAnalysis() {
   const index = reviewIndex;
   const initial = currentReview;
   const history = reviewHistory;
@@ -581,6 +702,7 @@ deepenButton.onclick = () => {
   }
   const deep = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module' });
   deepWorker = deep;
+  deepenButton.hidden = false;
   deepenButton.textContent = 'Cancel analysis';
   const tileCount = initial.state.chains.reduce((count, chain) => count + chain.length,
     Number(initial.state.spinner >= 0));
@@ -589,6 +711,7 @@ deepenButton.onclick = () => {
   const fail = (message: string) => {
     if (deepWorker !== deep) return;
     stopDeepReview();
+    renderReview(initial, index);
     reviewStatus.textContent = message;
   };
   deep.onerror = () => fail('Could not start deeper analysis.');
@@ -602,7 +725,10 @@ deepenButton.onclick = () => {
     recordDecision(index, data.review);
     renderReview({ ...data.review, count: initial.count, decisions: initial.decisions }, index);
   };
-  deep.postMessage({ type: 'review-deep', index, engineUrl, history } satisfies Request);
-};
-settings = readSettings();
-startGame();
+  deep.postMessage({
+    type: 'review-deep', index, engineUrl, history,
+  } satisfies Request);
+}
+deepenButton.onclick = startReviewAnalysis;
+settings = loadSettings();
+showPage();
