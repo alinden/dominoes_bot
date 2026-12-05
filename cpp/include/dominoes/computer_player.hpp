@@ -6,13 +6,13 @@
 
 namespace dominoes {
 
-enum class Strength { full = 0, fast = 1, easy = 2 };
+enum class Strength { full = 0, fast = 1 };
 
 class ComputerPlayer {
 public:
     ComputerPlayer(const Game& game, std::mt19937& random, unsigned seed, Strength strength,
                    const NeuralSearch& model, const WinProbability& probabilities,
-                   std::ostream* log = nullptr, std::size_t workers = 1);
+                   std::ostream* log = nullptr, std::size_t workers = 1, Seat seat = Seat::second);
 
     void start_round();
     bool needs_position_before(const Action& action) const;
@@ -26,8 +26,8 @@ public:
     SettlementSearchOptions search_options() const;
 
 private:
-    static constexpr Seat human = Seat::first;
-    static constexpr Seat robot = Seat::second;
+    const Seat human;
+    const Seat robot;
     struct SkippedMove {
         Game before;
         Move move;

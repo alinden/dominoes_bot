@@ -40,7 +40,7 @@ def board_ends(chains, spinner):
     return ends
 
 
-def features(row, score_feature=False):
+def features(row, score_feature=False, scores_250=False):
     state = row["after"]
     perspective = row["perspective"]
     hands = state["firstHand"], state["secondHand"]
@@ -54,7 +54,8 @@ def features(row, score_feature=False):
     for pip, double in board_ends(chains, spinner):
         encoded.extend(float(pip == candidate) for candidate in range(7))
         encoded.append(float(double))
-    encoded.extend([scores[perspective] / 150, scores[1 - perspective] / 150,
+    offset = 250 - row.get("targetScore", 150) if scores_250 else 0
+    encoded.extend([(scores[perspective] + offset) / 150, (scores[1 - perspective] + offset) / 150,
                     float(state["active"] == perspective), state["boneyardSize"] / 14])
     if score_feature:
         encoded.append(heuristic(row))
@@ -65,7 +66,7 @@ def heuristic(row):
     scores = row["after"]["scores"]
     perspective = row["perspective"]
     lead = scores[perspective] - scores[1 - perspective]
-    return math.tanh(lead / max(30, 150 - max(scores)))
+    return math.tanh(lead / max(30, row.get("targetScore", 150) - max(scores)))
 
 
 def train(model, x, y, name, weights=None):
@@ -96,10 +97,10 @@ def predict_tensor(model, x):
     return torch.cat([model(batch) for batch in x.split(8192)])
 
 
-def encode_rows(rows, score_feature):
+def encode_rows(rows, score_feature, scores_250=False):
     encoded = array("f")
     for row in rows:
-        encoded.extend(features(row, score_feature))
+        encoded.extend(features(row, score_feature, scores_250))
     return torch.frombuffer(encoded, dtype=torch.float32).reshape(len(rows), -1)
 
 
@@ -190,6 +191,8 @@ def main():
     selection.add_argument("--architectures", nargs="+", choices=architecture_options + extra_architectures,
                            help="train selected architectures from the sweep")
     parser.add_argument("--score-feature", action="store_true", help="include the engine's score heuristic as an input")
+    parser.add_argument("--scores-250", action="store_true",
+                        help="encode actual scores in shared 250-point coordinates")
     parser.add_argument("--skip-linear", action="store_true", help="reuse an existing linear benchmark")
     parser.add_argument("--reference", type=Path, nargs=2, metavar=("LABELS", "REPORT"),
                         help="also score the held-out deals from a previous run")
@@ -233,7 +236,7 @@ def main():
     validation = [row for row in rows if row["seed"] in held_out]
     torch.set_num_threads(1)
     torch.manual_seed(613)
-    x_training_boards = encode_rows(training_boards, args.score_feature)
+    x_training_boards = encode_rows(training_boards, args.score_feature, args.scores_250)
     x = x_training_boards[training_indices]
     y = torch.tensor([[row["target"]] for row in training], dtype=torch.float32)
     weights = None
@@ -244,7 +247,7 @@ def main():
     if mix:
         mix["early_optimized_decisions"] = sum(key[0] in seeds for key in counts)
         mix["late_optimized_decisions"] = len(counts) - mix["early_optimized_decisions"]
-    x_validation = encode_rows(validation, args.score_feature)
+    x_validation = encode_rows(validation, args.score_feature, args.scores_250)
     evaluation_sets = {"training_rank": (training_boards, x_training_boards),
                        "held_out": (validation, x_validation)}
     exact_indices = [i for i, row in enumerate(validation) if "leafTiles" not in row]
@@ -254,7 +257,7 @@ def main():
     if late_validation is not None:
         evaluation_sets["early_training"] = (training_boards[:early_count], x_training_boards[:early_count])
         evaluation_sets["late_training"] = (training_boards[early_count:], x_training_boards[early_count:])
-        evaluation_sets["late_held_out"] = (late_validation, encode_rows(late_validation, args.score_feature))
+        evaluation_sets["late_held_out"] = (late_validation, encode_rows(late_validation, args.score_feature, args.scores_250))
     if args.reference:
         reference_labels, reference_report = args.reference
         reference_seeds = set(json.loads(reference_report.read_text())["held_out_seeds"])
@@ -263,12 +266,13 @@ def main():
         reference = [row for row in label_rows(reference_labels) if row["seed"] in reference_seeds]
         if {row["seed"] for row in reference} != reference_seeds:
             parser.error("reference labels do not contain all requested held-out deal seeds")
-        evaluation_sets["reference"] = (reference, encode_rows(reference, args.score_feature))
+        evaluation_sets["reference"] = (reference, encode_rows(reference, args.score_feature, args.scores_250))
     width = x.shape[1]
     args.output.mkdir(parents=True, exist_ok=True)
     report = {
         "feature_count": width,
         "score_feature": args.score_feature,
+        "scores_250": args.scores_250,
         "balanced_boards": weights is not None,
         "training_rows": len(training),
         "training_decisions": len({position_key(row) for row in training}),

@@ -31,6 +31,7 @@ command -v emcmake >/dev/null || fail "Activate your Emscripten SDK (source emsd
 engine="$repo/web/public/engine"
 for asset in opening.weights specialist.weights late.weights win-probability.txt; do
     [[ -s "$engine/$asset" ]] || fail "Missing $engine/$asset. See README.md."
+    [[ -s "$engine/immediate/$asset" ]] || fail "Missing $engine/immediate/$asset. See README.md."
 done
 
 emcmake cmake -S "$repo/cpp" -B "$repo/cpp/build/web" -DCMAKE_BUILD_TYPE=Release

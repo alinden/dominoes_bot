@@ -9,6 +9,10 @@
 #include <stdexcept>
 #include <string>
 
+EM_JS(void, publish_position_analysis, (const char* json), {
+    if (Module.onPositionDepth) Module.onPositionDepth(UTF8ToString(json));
+});
+
 namespace {
 
 using namespace dominoes;
@@ -20,6 +24,50 @@ constexpr int pass = 5;
 constexpr const char* directions[]{"left", "right", "up", "down"};
 std::optional<NeuralSearch> neural_models;
 std::optional<WinProbability> win_probability;
+MatchEnd model_ending = MatchEnd::finish_round;
+
+class AnalysisEvidence {
+public:
+    void observe(const Game& before, const TurnResult& result) {
+        if (result.actor != robot) return;
+        if (std::holds_alternative<Draw>(result.action)) {
+            if (++draws == 2) {
+                moves.clear();
+                removed = 0;
+            }
+        } else if (const auto* move = std::get_if<Move>(&result.action)) {
+            if (draws == 0) {
+                moves.push_back({before, *move, removed});
+                removed |= tile_bit(move->tile);
+            }
+            draws = 0;
+        } else if (std::holds_alternative<Pass>(result.action) && draws > 0) {
+            moves.clear();
+            removed = 0;
+            draws = 0;
+        }
+    }
+
+    SampledInferenceReport reweight(const HandCandidates& belief, std::span<SearchSample> worlds,
+                                    const SettlementSearchOptions& options) const {
+        std::vector<HandInferenceEvidence> evidence;
+        for (auto move = moves.rbegin(); move != moves.rend(); ++move) {
+            evidence.push_back({std::cref(move->before), move->move, removed & ~move->removed_before});
+        }
+        return belief.reweight_samples(worlds, evidence, std::mt19937(613),
+                                       std::chrono::steady_clock::now() + std::chrono::seconds(3), options);
+    }
+
+private:
+    struct Observation {
+        Game before;
+        Move move;
+        TileMask removed_before;
+    };
+    std::vector<Observation> moves;
+    TileMask removed = 0;
+    int draws = 0;
+};
 
 struct Session {
     struct ReplayRound {
@@ -44,6 +92,7 @@ struct Session {
         bool done = false;
         bool settled = false;
         bool round_end_frame = false;
+        std::optional<SampledInferenceReport> inference;
     };
     Game game;
     std::vector<ReplayRound> replay;
@@ -58,13 +107,12 @@ struct Session {
     int turn_draws = 0;
     std::array<int, 2> last_points{};
     std::optional<RoundResult> last_round;
-    Strength strength;
     bool debug;
     std::ostringstream decision_log;
     ComputerPlayer bot;
 
-    Session(unsigned seed, Strength strength, bool debug)
-        : random(seed), strength(strength), debug(debug),
+    Session(unsigned seed, Strength strength, bool debug, int target, MatchEnd ending)
+        : game(0, 0, std::nullopt, target, ending), random(seed), debug(debug),
           bot(game, random, seed, strength, neural_models.value(), win_probability.value(),
               debug ? &decision_log : nullptr) {
         if (debug) decision_log << "Game seed " << seed << '\n';
@@ -137,14 +185,14 @@ struct Session {
         announce(*result);
         replay.back().actions.push_back(action);
         if (decision) decision_turns.push_back(replay_size);
-        if (result->round) {
-            const int outcome = result->round->reason == RoundEnd::locked ? -1
-                : static_cast<int>(*result->actor);
+        if (result->round || game.winner()) {
+            const int outcome = !result->round ? -2
+                : result->round->reason == RoundEnd::locked ? -1 : static_cast<int>(*result->actor);
             round_summaries.push_back({replay_size, game.player(human).score,
                                        game.player(robot).score, outcome});
         }
         ++replay_size;
-        bot.observe(*result, std::move(before));
+        if (!game.winner()) bot.observe(*result, std::move(before));
         return true;
     }
 
@@ -159,8 +207,11 @@ struct Session {
                                   position.player(robot).hand.size(), false);
             std::optional<Domino> previous_tile;
             std::optional<TurnResult> previous_action;
+            AnalysisEvidence evidence;
             for (std::size_t i = 0; i < index; ++i) {
+                const auto before = position;
                 const auto result = position.apply(round.actions[i]).value();
+                evidence.observe(before, result);
                 belief.observe(position, result);
                 if (result.placement) previous_tile = result.placement->tile;
                 previous_action = result;
@@ -169,7 +220,7 @@ struct Session {
             const auto played = after.apply(round.actions[index]).value();
             ReplayTurn turn{std::move(position), played, previous_tile, previous_action, {}, {}};
             if (after_action) {
-                if (!played.round) return false;
+                if (!played.round && !after.winner()) return false;
                 turn.position = std::move(after);
                 turn.previous_action = played;
                 if (played.placement) turn.previous_tile = played.placement->tile;
@@ -184,6 +235,7 @@ struct Session {
                     // Sample using what the player knew at this turn.
                     std::mt19937 sample_random(static_cast<unsigned>(index));
                     turn.worlds = belief.sample_for_search(turn.position, 24, sample_random).worlds;
+                    turn.inference = evidence.reweight(belief, turn.worlds, bot.search_options());
                 }
             }
             turn.done = turn.worlds.empty();
@@ -222,7 +274,26 @@ struct Session {
         turn.target_depth += 4;
     }
 
+    std::optional<Move> immediate_winning_move() const {
+        if (game.match_end() != MatchEnd::immediate || game.active_seat() != robot) return std::nullopt;
+        const int needed = game.target_score() - game.player(robot).score;
+        for (const auto& move : game.legal_moves()) {
+            const int points = game.board().place(move.tile, move.direction)->score();
+            if (points >= needed && points % 5 == 0) return move;
+        }
+        return std::nullopt;
+    }
+
     int advance() {
+        if (const auto winning = immediate_winning_move()) {
+            if (debug) {
+                decision_log << "Immediate win. Chosen: ";
+                log_action(decision_log, *winning);
+                decision_log << '\n';
+            }
+            apply(*winning);
+            return 0;
+        }
         if (bot.needs_inference()) {
             bot.infer();
         } else if (game.phase() == Phase::awaiting_deal) {
@@ -232,7 +303,7 @@ struct Session {
         } else if (game.phase() == Phase::playing && game.active_seat() == robot) {
             const auto chosen = bot.choose();
             int minimum_ms = 0;
-            if (strength != Strength::easy && !std::holds_alternative<Pass>(chosen)) {
+            if (!std::holds_alternative<Pass>(chosen)) {
                 const bool forced_placement_after_draw = turn_draws > 0 && std::holds_alternative<Move>(chosen)
                     && (game.board().shape() == BoardShape::spinner_only || game.legal_moves().size() == 1);
                 minimum_ms = std::holds_alternative<Draw>(chosen) || forced_placement_after_draw
@@ -244,7 +315,7 @@ struct Session {
                 decision_log << '\n';
             }
             apply(chosen);
-            if (last_round && last_round->reason == RoundEnd::dominoes) return 0;
+            if (game.winner() || (last_round && last_round->reason == RoundEnd::dominoes)) return 0;
             return minimum_ms;
         }
         return 0;
@@ -271,31 +342,197 @@ int seat_id(std::optional<Seat> seat) {
     return seat ? static_cast<int>(*seat) : -1;
 }
 
+void write_board(std::ostream& out, const Board& board, int last_played) {
+    out << "\"lastPlayed\":" << last_played
+        << ",\"spinner\":" << (board.spinner() ? static_cast<int>(board.spinner()->tile().id()) : -1)
+        << ",\"chains\":[";
+    for (int i = 0; i < draw; ++i) {
+        if (i) out << ',';
+        write_array(out, board.chain(static_cast<Direction>(i)), [&](const auto& tile) {
+            out << '[' << tile.exposed_pip() << ',' << tile.reversed().exposed_pip() << ']';
+        });
+    }
+    out << ']';
+}
+
 }  // namespace
 
 extern "C" {
 
 EMSCRIPTEN_KEEPALIVE int load_neural_models(const char* opening_weights, const char* midgame_weights,
-                                           const char* late_weights, const char* probability_table) {
+                                           const char* late_weights, const char* probability_table, int immediate) {
     try {
         std::istringstream opening(opening_weights);
         std::istringstream midgame(midgame_weights);
         std::istringstream late(late_weights);
         NeuralSearch models{ValueOrder(opening), ValueOrder(midgame), ValueOrder(late)};
         std::istringstream table(probability_table);
-        WinProbability probabilities(table);
+        const auto ending = immediate ? MatchEnd::immediate : MatchEnd::finish_round;
+        WinProbability probabilities(table, ending);
         session.reset();
         neural_models.emplace(std::move(models));
         win_probability.emplace(std::move(probabilities));
+        model_ending = ending;
         return 1;
     } catch (const std::exception&) {
         return 0;
     }
 }
 
-EMSCRIPTEN_KEEPALIVE void start_game(unsigned seed, int strength, int debug) {
-    session.emplace(seed, static_cast<Strength>(strength), debug != 0);
+EMSCRIPTEN_KEEPALIVE void start_game(unsigned seed, int strength, int debug, int target) {
+    session.emplace(seed, static_cast<Strength>(strength), debug != 0, target, model_ending);
     session->deal();
+}
+
+EMSCRIPTEN_KEEPALIVE const char* analyze_position(int target, int own, int other, const char* hand,
+                                                const char* history, int opener, int mode,
+                                                int comparison_depth) {
+    if (!neural_models || !win_probability || !supported_target(target) ||
+        own < 0 || other < 0 || own >= target || other >= target ||
+        own % 5 != 0 || other % 5 != 0 || opener < 0 || opener > 1) return "";
+    std::istringstream input(hand);
+    std::array<bool, Domino::tile_count> used{};
+    std::vector<Domino> tiles;
+    const auto& all = Domino::all();
+    for (int i = 0; i < 7; ++i) {
+        unsigned id;
+        if (!(input >> id) || id >= all.size() || used[id]) return "";
+        used[id] = true;
+        tiles.push_back(all[id]);
+    }
+    input >> std::ws;
+    if (!input.eof()) return "";
+    Game game(own, other, static_cast<Seat>(opener), target, model_ending);
+    for (auto tile : all) {
+        if (!used[tile.id()]) tiles.push_back(tile);
+    }
+    if (!game.deal(tiles)) return "";
+    HandCandidates belief(human, game.player(human).hand, game.player(robot).hand.size());
+    AnalysisEvidence evidence;
+    const auto playable_mask = [](const Game& position) {
+        TileMask mask = 0;
+        for (auto end : position.board().playable_masks()) mask |= end;
+        return mask;
+    };
+    std::istringstream replay(history);
+    std::ostringstream frames;
+    bool first_frame = true;
+    for (replay >> std::ws; !replay.eof(); replay >> std::ws) {
+        int tile, direction;
+        const auto actor = game.active_seat();
+        if (!(replay >> tile >> direction) || !actor || direction < 0 || direction > draw) return "";
+        const bool placed = direction < draw;
+        const bool known_tile = placed || actor == human;
+        if (known_tile ? tile < 0 || tile >= static_cast<int>(all.size()) : tile != -1) return "";
+        Action action = Draw{};
+        if (placed) {
+            action = Move{all[tile], static_cast<Direction>(direction)};
+            if (actor == robot) {
+                auto compatible = belief.compatible_position(game, tile_bit(all[tile]), 0);
+                if (!compatible) return "";
+                game = std::move(*compatible);
+            }
+        } else {
+            if (game.boneyard().empty()) return "";
+            auto compatible = actor == human
+                ? belief.compatible_position(game, 0, 0, all[tile])
+                : belief.compatible_position(game, 0, playable_mask(game));
+            if (!compatible) return "";
+            game = std::move(*compatible);
+        }
+        const auto before = game;
+        const auto result = game.apply(action);
+        if (!result) return "";
+        evidence.observe(before, *result);
+        belief.observe(game, *result);
+        frames << (first_frame ? "" : ",");
+        first_frame = false;
+        if (placed) {
+            frames << '{';
+            write_board(frames, game.board(), tile);
+            frames << '}';
+        } else {
+            frames << "null";
+        }
+    }
+    const auto active = game.active_seat();
+    std::ostringstream out;
+    out << "{\"frames\":[" << frames.str() << "],\"active\":" << seat_id(active)
+        << ",\"scores\":[" << game.player(human).score
+        << ',' << game.player(robot).score << "],\"placements\":[";
+    bool first = true;
+    const auto write_placement = [&](Domino tile, Direction direction) {
+        out << (first ? "" : ",") << '[' << tile.id() << ',' << static_cast<int>(direction) << ']';
+        first = false;
+    };
+    if (active == human) {
+        for (const auto& move : game.legal_moves()) write_placement(move.tile, move.direction);
+    } else if (active == robot) {
+        const auto masks = game.board().playable_masks();
+        const auto possible = belief.possible_opponent_tiles();
+        for (auto tile : all) {
+            if (!(possible & tile_bit(tile))) continue;
+            for (std::size_t direction = 0; direction < masks.size(); ++direction) {
+                if (masks[direction] & tile_bit(tile)) write_placement(tile, static_cast<Direction>(direction));
+            }
+        }
+    }
+    const auto drawable = active == human && game.legal_moves().empty()
+        ? belief.possible_boneyard_tiles(game) : TileMask{0};
+    const bool can_draw = !game.boneyard().empty() && (drawable != 0 ||
+        (active == robot && belief.compatible_position(game, 0, playable_mask(game)).has_value()));
+    out << "],\"canDraw\":" << (can_draw ? "true" : "false") << ",\"drawTiles\":[";
+    first = true;
+    if (can_draw) {
+        for (auto tile : all) {
+            if (!(drawable & tile_bit(tile))) continue;
+            out << (first ? "" : ",") << tile.id();
+            first = false;
+        }
+    }
+    out << "],";
+    if (!mode || active != human || game.legal_moves().empty()) {
+        out << "\"depth\":0,\"canDeepen\":false,\"moves\":[]}";
+        response = out.str();
+        return response.c_str();
+    }
+    std::mt19937 random(613);
+    auto worlds = belief.sample_for_search(game, 64, random).worlds;
+    const auto phases = neural_models->phases();
+    auto options = neural_models->options(phases);
+    options.round_value = std::cref(*win_probability);
+    const int max_depth = settlement_depth(game);
+    const auto inferred = evidence.reweight(belief, worlds, options);
+    out << "\"inferredMoves\":" << inferred.moves_checked << ',';
+    const bool deepen = mode == 2;
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = deepen ? Clock::time_point::max()
+                                           : Clock::now() + std::chrono::seconds(10);
+    const auto prefix = out.str();
+    const auto serialize = [&](const TimedSearchResult& search) {
+        auto scores = search.scores;
+        std::ranges::stable_sort(scores, std::ranges::greater{}, &ScoredAction::score);
+        std::ostringstream result;
+        result << prefix << "\"depth\":" << search.depth
+               << ",\"canDeepen\":" << (!search.reached_round_end && search.depth < max_depth ? "true" : "false")
+               << ",\"moves\":";
+        write_array(result, scores, [&](const ScoredAction& move) {
+            const auto& placement = std::get<Move>(move.action);
+            result << "{\"tile\":" << placement.tile.id()
+                   << ",\"direction\":" << static_cast<int>(placement.direction)
+                   << ",\"winChance\":" << std::clamp((move.score + 1.0) / 2.0, 0.0, 1.0) << '}';
+        });
+        result << '}';
+        return result.str();
+    };
+    const auto search = search_until(game, human, max_depth, worlds, deadline, 1, options,
+        [&](const TimedSearchResult& result) {
+            if (result.depth > comparison_depth) {
+                publish_position_analysis(serialize(result).c_str());
+            }
+        });
+    response = serialize(search);
+    return response.c_str();
 }
 
 EMSCRIPTEN_KEEPALIVE const char* take_decision_log() {
@@ -321,7 +558,7 @@ EMSCRIPTEN_KEEPALIVE int play_action(int tile, int direction) {
 static void write_state(std::ostream& out, const Session& current, const Session::ReplayTurn* review) {
     const auto& game = review ? review->position : current.game;
     const auto& board = game.board();
-    const bool round_ended = review ? review->round_end_frame : current.last_round.has_value();
+    const bool round_ended = review ? review->round_end_frame : current.last_round.has_value() || game.winner();
     const auto last_played = review ? review->previous_tile : current.last_played;
     const auto score_round = review && review->previous_action ? review->previous_action->round
                                                               : review ? std::nullopt : current.last_round;
@@ -332,10 +569,13 @@ static void write_state(std::ostream& out, const Session& current, const Session
         return (previous.actor == seat ? previous.play_points : 0) +
                (score_round && score_round->bonus_recipient == seat ? score_round->bonus : 0);
     };
-    out << "{\"phase\":" << static_cast<int>(game.phase())
+    out << "{\"target\":" << game.target_score()
+        << ",\"ending\":\"" << (game.match_end() == MatchEnd::immediate ? "immediate" : "finish-round") << '"'
+        << ",\"phase\":" << static_cast<int>(game.phase())
         << ",\"active\":" << seat_id(game.active_seat())
         << ",\"winner\":" << seat_id(game.winner())
-        << ",\"pendingInference\":" << (!review && current.bot.needs_inference() ? "true" : "false")
+        << ",\"pendingInference\":" << (!review && current.bot.needs_inference() &&
+            !current.immediate_winning_move() ? "true" : "false")
         << ",\"inferenceTimedOut\":" << (current.bot.timed_out() ? "true" : "false")
         << ",\"roundEnded\":" << (round_ended ? "true" : "false")
         << ",\"notice\":\"" << (review ? "" : current.notice) << "\""
@@ -357,17 +597,9 @@ static void write_state(std::ostream& out, const Session& current, const Session
     write_array(out, game.player(robot).hand, [&](Domino tile) {
         out << (round_ended ? static_cast<int>(tile.id()) : -1);
     });
-    out << ",\"boneyard\":" << game.boneyard().size()
-        << ",\"lastPlayed\":" << (last_played ? static_cast<int>(last_played->id()) : -1)
-        << ",\"spinner\":" << (board.spinner() ? static_cast<int>(board.spinner()->tile().id()) : -1)
-        << ",\"chains\":[";
-    for (int i = 0; i < draw; ++i) {
-        if (i) out << ',';
-        write_array(out, board.chain(static_cast<Direction>(i)), [&](const auto& tile) {
-            out << '[' << tile.exposed_pip() << ',' << tile.reversed().exposed_pip() << ']';
-        });
-    }
-    out << "],\"actions\":";
+    out << ",\"boneyard\":" << game.boneyard().size() << ',';
+    write_board(out, board, last_played ? static_cast<int>(last_played->id()) : -1);
+    out << ",\"actions\":";
     const bool human_turn = !review && game.active_seat() == human && !current.bot.has_pending_move_inference();
     const auto actions = human_turn ? game.legal_actions() : std::vector<Action>{};
     write_array(out, actions, [&](const Action& action) {
@@ -412,6 +644,8 @@ EMSCRIPTEN_KEEPALIVE const char* review_history(int index) {
     if (index < 0 || !session->game.winner() || static_cast<std::size_t>(index) >= session->replay_size) return "";
     auto remaining = static_cast<std::size_t>(index) + 1;
     std::ostringstream out;
+    out << "target " << session->game.target_score() << ' ';
+    if (session->game.match_end() == MatchEnd::immediate) out << "immediate ";
     for (const auto& round : session->replay) {
         for (auto seat : {human, robot}) {
             for (auto tile : round.deal.player(seat).hand) out << tile.id() << ' ';
@@ -435,9 +669,23 @@ EMSCRIPTEN_KEEPALIVE const char* review_history(int index) {
 }
 
 EMSCRIPTEN_KEEPALIVE int load_review_history(const char* history) {
-    session.emplace(0, Strength::fast, false);
-    auto& current = *session;
     std::istringstream in(history);
+    int target = 150;
+    in >> std::ws;
+    if (in.peek() == 't') {
+        std::string key;
+        if (!(in >> key >> target) || key != "target" || !supported_target(target)) return 0;
+    }
+    auto ending = MatchEnd::finish_round;
+    in >> std::ws;
+    if (in.peek() == 'i') {
+        std::string key;
+        if (!(in >> key) || key != "immediate") return 0;
+        ending = MatchEnd::immediate;
+    }
+    if (ending != model_ending) return 0;
+    session.emplace(0, Strength::fast, false, target, ending);
+    auto& current = *session;
     for (in >> std::ws; !in.eof(); in >> std::ws) {
         auto tiles = Domino::all();
         for (auto& tile : tiles) {
@@ -466,7 +714,8 @@ EMSCRIPTEN_KEEPALIVE int load_review_history(const char* history) {
 }
 
 EMSCRIPTEN_KEEPALIVE int analyze_review(const char* history, int index) {
-    if (index < 0 || !load_review_history(history) || !session->open_review(index)) return 0;
+    if (index < 0 || !load_review_history(history) ||
+        !session->open_review(index)) return 0;
     session->deepen_review(Session::ReviewSearch::full);
     return 1;
 }
@@ -508,15 +757,17 @@ EMSCRIPTEN_KEEPALIVE const char* review_state() {
     const auto equivalent = played_move && !turn.scores.empty()
         ? std::optional{turn.position.canonical_move(*played_move)} : std::nullopt;
     const bool enough_depth = turn.depth >= 7 || turn.settled;
-    constexpr double mistake_gap = 0.06;
-    constexpr double blunder_gap = 0.125;
+    constexpr double mistake_gap = 0.04;
+    constexpr double blunder_gap = 0.12;
     const auto win_chance = [](double score) { return std::clamp((score + 1.0) / 2.0, 0.0, 1.0); };
     std::ostringstream out;
     out << "{\"state\":";
     write_state(out, current, &turn);
     out << ",\"count\":" << current.replay_size << ",\"decisions\":";
     write_array(out, current.decision_turns, [&](std::size_t index) { out << index; });
-    out << ",\"depth\":" << turn.depth
+    out << ",\"depth\":" << turn.depth;
+    if (turn.inference) out << ",\"inferredMoves\":" << turn.inference->moves_checked;
+    out
         << ",\"canDeepen\":" << (!turn.worlds.empty() && !turn.settled &&
             turn.depth < NeuralSearch::max_depth(turn.position) ? "true" : "false")
         << ",\"settled\":" << (turn.settled ? "true" : "false")

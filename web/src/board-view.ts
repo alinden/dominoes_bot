@@ -1,4 +1,4 @@
-import type { Action, GameState } from './protocol';
+import type { Action, BoardPosition, GameState } from './protocol';
 
 type Pips = [number, number];
 type Vector = [number, number];
@@ -17,6 +17,10 @@ const pipsById = Array.from({ length: 7 }, (_, high) =>
 const spots = [
   [], [4], [0, 8], [0, 4, 8], [0, 2, 6, 8], [0, 2, 4, 6, 8], [0, 2, 3, 5, 6, 8],
 ];
+
+export function tileFace(id: number) {
+  return face(pipsById[id]);
+}
 
 function face(pips: Pips | undefined, vertical = false) {
   const element = document.createElement('span');
@@ -38,7 +42,7 @@ function face(pips: Pips | undefined, vertical = false) {
   return element;
 }
 
-function layout(state: GameState, preferredWidth: number, preferredHeight: number, narrow: boolean, review: boolean) {
+function layout(state: BoardPosition, preferredWidth: number, preferredHeight: number, narrow: boolean, review: boolean) {
   const chains = state.chains.map((chain) => [...chain].reverse());
   const anchor = pipsById[state.spinner] ?? chains[0].shift();
   if (!anchor) return;
@@ -180,6 +184,41 @@ export function previewBoardMove(root: HTMLElement, action?: Action) {
   table.append(element);
 }
 
+function createTable(viewport: HTMLElement, state: BoardPosition, review: boolean) {
+  const table = document.createElement('div');
+  table.className = 'tile-table';
+  table.setAttribute('aria-label', 'Domino board');
+  const tileUnit = parseFloat(getComputedStyle(viewport).getPropertyValue('--tile-unit'))
+    * parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const narrow = matchMedia('(max-width: 36rem)').matches;
+  const heightBudget = narrow ? .78 : .52;
+  const arrangement = layout(state, (viewport.clientWidth - 2) / tileUnit,
+    Math.max(startingSize, window.innerHeight * heightBudget / tileUnit), narrow, review);
+  const width = arrangement?.width ?? startingSize;
+  const height = arrangement?.height ?? startingSize;
+  table.style.aspectRatio = `${width} / ${height}`;
+  const minHeightWidth = startingSize * width / height;
+  const viewportHeightWidth = 100 * heightBudget * width / height;
+  table.style.width = `min(100%, calc(${width} * var(--tile-unit)), max(calc(${minHeightWidth} * var(--tile-unit)), ${viewportHeightWidth}vh))`;
+  if (arrangement) {
+    const { tiles, left, top } = arrangement;
+    for (const [index, tile] of tiles.entries()) {
+      const element = face(tile.pips, tile.height > tile.width);
+      const high = Math.max(...tile.pips);
+      const id = high * (high + 1) / 2 + Math.min(...tile.pips);
+      if (index === 0 && state.spinner >= 0) element.classList.add('spinner-tile');
+      else if (id === state.lastPlayed) element.classList.add('last-played-tile');
+      positionTile(element, tile, width, height, left, top);
+      table.append(element);
+    }
+  }
+  return { table, arrangement, width, height };
+}
+
+export function renderBoardSnapshot(viewport: HTMLElement, state: BoardPosition) {
+  viewport.replaceChildren(createTable(viewport, state, true).table);
+}
+
 export function renderBoard(root: HTMLElement, state: GameState, review = false) {
   if (!review) reviewBoards.delete(root);
   if (!root.firstChild) {
@@ -213,33 +252,7 @@ export function renderBoard(root: HTMLElement, state: GameState, review = false)
   const position = JSON.stringify([state.spinner, state.chains, state.lastPlayed, review]);
   if (viewport.dataset.position === position) return;
   viewport.dataset.position = position;
-  const table = document.createElement('div');
-  table.className = 'tile-table';
-  table.setAttribute('aria-label', 'Domino board');
-  const tileUnit = parseFloat(getComputedStyle(root).getPropertyValue('--tile-unit'))
-    * parseFloat(getComputedStyle(document.documentElement).fontSize);
-  const narrow = matchMedia('(max-width: 36rem)').matches;
-  const heightBudget = narrow ? .78 : .52;
-  const arrangement = layout(state, (viewport.clientWidth - 2) / tileUnit,
-    Math.max(startingSize, window.innerHeight * heightBudget / tileUnit), narrow, review);
-  const width = arrangement?.width ?? startingSize;
-  const height = arrangement?.height ?? startingSize;
-  table.style.aspectRatio = `${width} / ${height}`;
-  const minHeightWidth = startingSize * width / height;
-  const viewportHeightWidth = 100 * heightBudget * width / height;
-  table.style.width = `min(100%, calc(${width} * var(--tile-unit)), max(calc(${minHeightWidth} * var(--tile-unit)), ${viewportHeightWidth}vh))`;
-  if (arrangement) {
-    const { tiles, left, top } = arrangement;
-    for (const [index, tile] of tiles.entries()) {
-      const element = face(tile.pips, tile.height > tile.width);
-      const high = Math.max(...tile.pips);
-      const id = high * (high + 1) / 2 + Math.min(...tile.pips);
-      if (index === 0 && state.spinner >= 0) element.classList.add('spinner-tile');
-      else if (id === state.lastPlayed) element.classList.add('last-played-tile');
-      positionTile(element, tile, width, height, left, top);
-      table.append(element);
-    }
-  }
+  const { table, arrangement, width, height } = createTable(viewport, state, review);
   const ends = arrangement?.ends ?? [[0, 0]];
   ends.forEach(([x, y], direction) => {
     const target = document.createElement('button');

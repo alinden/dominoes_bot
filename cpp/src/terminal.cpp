@@ -241,8 +241,8 @@ std::filesystem::path find_models(const char* argv0) {
 
 int play_match(bool show_bot_hand, bool use_search, int depth, std::size_t workers,
                int inference_seconds, std::ostream* decision_log,
-               std::optional<Strength> strength, const std::filesystem::path& model_dir) {
-    Game game;
+               std::optional<Strength> strength, const std::filesystem::path& model_dir, int target) {
+    Game game(0, 0, std::nullopt, target);
     const unsigned seed = std::random_device{}();
     std::mt19937 random(seed);
     std::mt19937 inference_random(std::random_device{}());
@@ -270,7 +270,7 @@ int play_match(bool show_bot_hand, bool use_search, int depth, std::size_t worke
             candidates->observe(game, result);
         }
     };
-    std::cout << "New Game!\n";
+    std::cout << "New Game! Target: " << target << " points. Finish the round.\n";
     while (!game.winner()) {
         switch (game.phase()) {
         case Phase::awaiting_deal: {
@@ -358,17 +358,24 @@ int main(int argc, char* argv[]) {
     const char* model_dir = nullptr;
     std::optional<Strength> strength;
     bool legacy_options = false;
+    int target = 150;
     for (int i = 1; i < argc; ++i) {
         const std::string_view argument = argv[i];
         if (argument == "--show-bot-hand") {
             show_bot_hand = true;
-        } else if (argument == "--fast" || argument == "--full-strength" || argument == "--easy") {
+        } else if (argument == "--fast" || argument == "--full-strength") {
             if (strength) {
                 std::cerr << "Choose one strength preset.\n";
                 return 1;
             }
-            strength = argument == "--fast" ? Strength::fast
-                     : argument == "--easy" ? Strength::easy : Strength::full;
+            strength = argument == "--fast" ? Strength::fast : Strength::full;
+        } else if (argument == "--target") {
+            const std::string_view value = i + 1 < argc ? argv[++i] : "";
+            if (value != "150" && value != "250") {
+                std::cerr << "--target requires 150, 200, or 250.\n";
+                return 1;
+            }
+            target = value == "250" ? 250 : 150;
         } else if (argument == "--model-dir") {
             if (i + 1 == argc || std::string_view(argv[i + 1]).starts_with("--")) {
                 std::cerr << "--model-dir requires a directory path.\n";
@@ -400,7 +407,7 @@ int main(int argc, char* argv[]) {
             }
             decision_log_path = argv[++i];
         } else if (argument == "--help" || argument == "-h") {
-            std::cout << "Usage: bonefish-dominoes [--fast | --full-strength | --easy] [--model-dir DIR]\n"
+            std::cout << "Usage: bonefish-dominoes [--fast | --full-strength] [--model-dir DIR] [--target 150|200|250]\n"
                          "                [--search] [--depth N] [--workers N] [--bayes]\n"
                          "                [--inference-time-seconds N] [--show-bot-hand] [--log-decisions FILE]\n"
                          "Strength presets use the same neural engine as the browser.\n"
@@ -430,7 +437,7 @@ int main(int argc, char* argv[]) {
         const auto directory = strength ? (model_dir ? std::filesystem::path(model_dir) : find_models(argv[0]))
                                         : std::filesystem::path{};
         return play_match(show_bot_hand, use_search, depth, static_cast<std::size_t>(workers), inference_seconds,
-                          decision_log_path ? &decision_log : nullptr, strength, directory);
+                          decision_log_path ? &decision_log : nullptr, strength, directory, target);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

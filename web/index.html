@@ -3,31 +3,63 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Play All Fives dominoes against Bonefish. The opponent runs right in your browser.">
+    <meta name="description" content="Play Fives dominoes against Bonefish. The opponent runs right in your browser.">
     <meta name="theme-color" content="#101613">
     <meta property="og:title" content="Bonefish Dominoes">
-    <meta property="og:description" content="Play All Fives dominoes against an opponent that runs in your browser.">
+    <meta property="og:description" content="Play Fives dominoes against an opponent that runs in your browser.">
     <meta property="og:image" content="https://alinden.github.io/dominoes_bot/bonefish.jpg">
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%bonefish-icon.svg">
     <title>Bonefish Dominoes</title>
   </head>
   <body>
-    <main>
-      <header class="site-header">
+    <main id="home-page">
+      <header id="home-header" class="site-header">
         <div class="brand">
           <img src="%BASE_URL%bonefish-icon.svg" alt="" width="72" height="72">
           <div>
             <h1>Bonefish Dominoes</h1>
-            <p>Play All Fives against Bonefish</p>
+            <p>Play Fives against Bonefish</p>
+          </div>
+        </div>
+      </header>
+      <div class="home-features">
+        <section>
+          <h2>Choose your rules</h2>
+          <p>Play to 150, 200 or 250. Choose <strong>Standard</strong> to end the game as soon as someone hits the target or <strong>Finish Round</strong> to always play to the end of the round.</p>
+          <p id="home-rule-settings" class="home-selection"></p>
+        </section>
+        <section>
+          <h2>Choose your opponent</h2>
+          <p>Play <strong>Fast</strong> for quicker turns, or choose <strong>Full Strength</strong> to give Bonefish more time to think.</p>
+          <p>Both bots will challenge players at any level.</p>
+          <p id="home-strength-settings" class="home-selection"></p>
+        </section>
+        <section>
+          <h2>Ready to start?</h2>
+          <p>After you play, look at the analysis to see where you could have improved.</p>
+          <div class="home-play-area"><a class="home-play" href="#play">Play now</a></div>
+        </section>
+      </div>
+      <div class="table-viewport home-board-panel">
+        <div id="home-board" aria-label="Example Fives board"></div>
+      </div>
+    </main>
+    <main id="game-page" hidden>
+      <header id="game-header" class="site-header">
+        <div class="brand">
+          <img src="%BASE_URL%bonefish-icon.svg" alt="" width="72" height="72">
+          <div>
+            <h1>Bonefish Dominoes</h1>
+            <p>Play Fives against Bonefish</p>
           </div>
         </div>
         <details id="site-menu">
           <summary aria-label="Menu"><span class="menu-icon" aria-hidden="true"><span></span><span></span><span></span></span></summary>
           <nav aria-label="Main menu">
+            <a id="menu-home" href="#">Home</a>
             <button id="settings-button" type="button">Settings</button>
             <button id="history-button" type="button">Game history</button>
             <button id="help-button" type="button">How to play</button>
-            <button id="about-button" type="button">About</button>
           </nav>
         </details>
       </header>
@@ -85,16 +117,31 @@
         </section>
       </section>
       <button id="next-game" type="button" hidden>Next game</button>
+      <button id="new-series" type="button" hidden>Start a new series</button>
     </main>
     <dialog id="settings" aria-labelledby="settings-title">
       <h2 id="settings-title">Settings</h2>
       <form id="settings-form">
-        <fieldset class="strength-setting">
+        <fieldset>
           <legend>Bonefish strength</legend>
           <div class="radio-toggle">
-            <label><input type="radio" name="strength" value="easy"><span>Easy</span></label>
             <label><input type="radio" name="strength" value="fast" checked><span>Fast</span></label>
             <label><input type="radio" name="strength" value="full"><span>Full strength</span></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Winning score</legend>
+          <div class="radio-toggle score-target-toggle">
+            <label><input type="radio" name="target" value="150"><span>150</span></label>
+            <label><input type="radio" name="target" value="200"><span>200</span></label>
+            <label><input type="radio" name="target" value="250" checked><span>250</span></label>
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Game end</legend>
+          <div class="radio-toggle">
+            <label><input type="radio" name="ending" value="finish-round"><span>Finish Round</span></label>
+            <label><input type="radio" name="ending" value="immediate" checked><span>Standard</span></label>
           </div>
         </fieldset>
         <fieldset>
@@ -107,35 +154,65 @@
         </fieldset>
         <div class="dialog-actions">
           <button id="close-settings" type="button">Cancel</button>
+          <button id="open-analysis" type="button">Analyze</button>
           <button type="submit">Start new series</button>
         </div>
       </form>
     </dialog>
+    <main id="position-analysis" aria-labelledby="position-analysis-title" hidden>
+      <a id="analysis-back" href="#play">Back to game</a>
+      <h1 id="position-analysis-title" tabindex="-1">Analyze a position</h1>
+      <p id="position-rules"></p>
+      <form id="position-form">
+        <div class="position-scores">
+          <label>Your starting score <input name="own" type="number" min="0" step="5" value="0" required></label>
+          <label>Opponent’s starting score <input name="opponent" type="number" min="0" step="5" value="0" required></label>
+        </div>
+        <fieldset>
+          <legend id="position-hand-count">Your hand</legend>
+          <div id="position-tiles" class="position-tiles"></div>
+        </fieldset>
+        <ol id="position-history" class="position-moves" aria-label="Recorded moves"></ol>
+        <p id="position-score"></p>
+        <div class="position-actions">
+          <button id="add-own-move" type="button">Add move</button>
+          <button id="add-opponent-move" type="button">Add opponent move</button>
+          <button id="add-position-draw" type="button" hidden>Draw</button>
+          <button id="undo-position-move" type="button" hidden>Undo last move</button>
+        </div>
+        <fieldset id="position-picker" hidden>
+          <legend></legend>
+          <div id="position-move-tiles" class="position-move-options"></div>
+          <div id="position-directions" class="position-actions"></div>
+          <button id="close-move-picker" type="button">Cancel move</button>
+        </fieldset>
+        <p id="position-status" role="status"></p>
+        <ol id="position-moves" class="position-moves"></ol>
+        <div class="dialog-actions">
+          <button id="analyze-hand" type="submit" disabled>Analyze position</button>
+          <button id="continue-analysis" type="button" hidden>Continue analyzing</button>
+          <button id="cancel-analysis" type="button" hidden>Cancel analysis</button>
+        </div>
+      </form>
+    </main>
     <dialog id="history" aria-labelledby="history-title">
       <h2 id="history-title">Game history</h2>
-      <table class="history-table">
-        <thead>
-          <tr><th scope="col">Strength</th><th scope="col">Wins</th><th scope="col">Losses</th></tr>
-        </thead>
-        <tbody>
-          <tr><th scope="row">Easy</th><td id="easy-wins">0</td><td id="easy-losses">0</td></tr>
-          <tr><th scope="row">Fast</th><td id="fast-wins">0</td><td id="fast-losses">0</td></tr>
-          <tr><th scope="row">Full strength</th><td id="full-wins">0</td><td id="full-losses">0</td></tr>
-        </tbody>
-      </table>
+      <div id="history-results"></div>
+      <p id="history-empty" hidden>No completed games yet.</p>
       <p>Counts completed games, including each game in a series. Saved in this browser.</p>
       <form method="dialog" class="dialog-actions"><button>Close</button></form>
     </dialog>
     <dialog id="help" aria-labelledby="help-title">
       <h2 id="help-title">How to play</h2>
-      <h3>All Fives rules</h3>
+      <h3>Fives rules</h3>
+      <p>Bonefish plays two-player Fives, also known as All Fives, with a single spinner.</p>
       <ul class="help-list">
         <li>Each player starts with seven tiles. The highest double opens the first round. After someone gets dominoes, they open the next round with any tile. After a lock, the highest double opens again.</li>
         <li>Match a tile to an open end. The first double is the spinner. Once both sides of it are connected, you can start the two side branches.</li>
         <li>Add up the exposed pips after each play, counting both halves of an exposed double. When the total is a multiple of five, you score that total.</li>
         <li>If you can’t play, draw from the boneyard until you can, or pass once it’s empty. Two passes in a row lock the board.</li>
         <li>Play your last tile to get dominoes and score the pips left in your opponent’s hand, rounded to the nearest five. On a lock, the lower hand scores the difference, also rounded to the nearest five.</li>
-        <li>Win by finishing a round with at least 150 points and a higher score than Bonefish. A tie means another round.</li>
+        <li>Choose 150, 200, or 250 points in Settings. With Finish Round, win by ending a round at or above the target and ahead of Bonefish. A tie means another round. With Standard, the first player to reach the target wins, including during a round.</li>
       </ul>
       <h3>Controls</h3>
       <ul class="help-list">
@@ -143,12 +220,6 @@
         <li>Draw or Pass appears beside your hand when that action is required.</li>
         <li>After a game, use <strong>Analyze game</strong> to review your decisions.</li>
       </ul>
-      <form method="dialog" class="dialog-actions"><button>Close</button></form>
-    </dialog>
-    <dialog id="about" aria-labelledby="about-title">
-      <h2 id="about-title">About</h2>
-      <p>Bonefish is a modern All Fives dominoes engine inspired by Stockfish. Its C++ search compares how different moves could play out across possible opponent hands. Neural networks help it explore promising moves first and estimate how strong a position is when the search can’t reach the end of the round.</p>
-      <p>Play against it, then select <strong>Analyze game</strong> to review your moves and see where you could have improved.</p>
       <form method="dialog" class="dialog-actions"><button>Close</button></form>
     </dialog>
     <script type="module" src="/src/main.ts"></script>

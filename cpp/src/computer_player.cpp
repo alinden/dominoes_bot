@@ -10,8 +10,9 @@ namespace dominoes {
 
 ComputerPlayer::ComputerPlayer(const Game& game, std::mt19937& random, unsigned seed, Strength strength,
                                const NeuralSearch& model, const WinProbability& probabilities,
-                               std::ostream* log, std::size_t workers)
-    : game(game), random(random), inference_random(seed ^ 0x9e3779b9U), strength(strength),
+                               std::ostream* log, std::size_t workers, Seat seat)
+    : human(seat == Seat::first ? Seat::second : Seat::first), robot(seat),
+      game(game), random(random), inference_random(seed ^ 0x9e3779b9U), strength(strength),
       model(model), probabilities(probabilities), phases(model.phases()), log(log), workers(workers) {}
 
 SettlementSearchOptions ComputerPlayer::search_options() const {
@@ -67,7 +68,9 @@ void ComputerPlayer::infer() {
 }
 
 std::chrono::milliseconds ComputerPlayer::move_budget() const {
-    return std::chrono::seconds(strength == Strength::full ? 10 : 2);
+    const bool opening = game.board().size() == 0;
+    if (strength == Strength::full) return std::chrono::seconds(opening ? 30 : 10);
+    return std::chrono::seconds(opening ? 10 : 2);
 }
 
 void ComputerPlayer::log_sampled_inference_effect(std::span<const SearchSample> original,
@@ -103,8 +106,7 @@ bool ComputerPlayer::needs_sampled_inference() const {
 }
 
 DecisionSamples ComputerPlayer::sample_move_hands() {
-    const std::size_t breadth = strength == Strength::easy ? 16 : 64;
-    return candidates->sample_for_search(game, breadth, random);
+    return candidates->sample_for_search(game, 64, random);
 }
 
 void ComputerPlayer::prepare_samples() {
@@ -158,14 +160,27 @@ Action ComputerPlayer::choose() {
     if (candidates) {
         const auto legal = game.legal_actions();
         if (legal.size() == 1) return legal.front();
-        const auto deadline = std::chrono::steady_clock::now() + move_budget();
+        using Clock = std::chrono::steady_clock;
+        const auto deadline = Clock::now() + move_budget();
+        const auto sample_seed = random;
         auto samples = prepared_samples ? std::move(*prepared_samples) : sample_move_hands();
         if (!samples.worlds.empty()) {
             const auto options = search_options();
-            const int full_depth = NeuralSearch::max_depth(game, 17);
-            const int max_depth = strength == Strength::full ? full_depth
-                : std::min(strength == Strength::easy ? 2 : 9, full_depth);
-            auto search = search_until(game, robot, max_depth, samples.worlds, deadline, workers, options);
+            auto search = search_until(game, robot, settlement_depth(game), samples.worlds, deadline, workers, options);
+            if (strength == Strength::full && !prepared_samples) {
+                // Refine the hidden-world average after the initial worlds settle.
+                // Keep the smaller completed result if the wider pass runs out of time.
+                for (std::size_t breadth = 128; breadth <= 1024 && search.reached_round_end &&
+                     !(samples.all_hands && samples.all_draw_orders) && Clock::now() < deadline; breadth *= 2) {
+                    auto sample_random = sample_seed;
+                    auto wider = candidates->sample_for_search(game, breadth, sample_random);
+                    if (wider.worlds.size() <= samples.worlds.size()) continue;
+                    auto refined = search_to_round_end(game, robot, wider.worlds, deadline, workers, options);
+                    if (refined.timed_out || !refined.reached_round_end || refined.scores.empty()) break;
+                    samples = std::move(wider);
+                    search = std::move(refined);
+                }
+            }
             const auto best = std::ranges::max_element(search.scores, {}, &ScoredAction::score);
             const std::optional<Action> chosen = best == search.scores.end()
                 ? std::nullopt : std::optional<Action>(best->action);
