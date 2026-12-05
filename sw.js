@@ -1,0 +1,30 @@
+const release = "0a6bed2aca15d7ae";
+const files = ["assets/engine.worker-CAewkS0q.js","assets/index-BCjSR02L.js","assets/index-DlaaLUoO.css","bonefish-192.png","bonefish-512.png","bonefish-icon.svg","bonefish.jpg","engine/dominoes.mjs","engine/dominoes.wasm","engine/immediate/late.weights","engine/immediate/opening.weights","engine/immediate/specialist.weights","engine/immediate/win-probability.txt","engine/late.weights","engine/opening.weights","engine/specialist.weights","engine/win-probability.txt","index.html","manifest.webmanifest"];
+const cachePrefix = `bonefish:${self.registration.scope}:`;
+const cacheName = cachePrefix + release;
+const scope = new URL(self.registration.scope);
+const index = new URL('index.html', scope).href;
+const assets = new Set(files.map((path) => new URL(path, self.registration.scope).href));
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll(
+    [...assets].map((url) => new Request(url, { cache: 'reload' })),
+  )));
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(caches.keys().then((names) => Promise.all(names
+    .filter((name) => name.startsWith(cachePrefix) && name !== cacheName)
+    .map((name) => caches.delete(name)))));
+});
+
+self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+  const url = new URL(event.request.url);
+  const home = event.request.mode === 'navigate' && url.origin === scope.origin &&
+    (url.pathname === scope.pathname || url.pathname === new URL(index).pathname);
+  const key = home ? index : url.href;
+  if (!assets.has(key)) return;
+  event.respondWith(caches.open(cacheName).then(async (cache) =>
+    await cache.match(key) ?? await fetch(event.request)));
+});
