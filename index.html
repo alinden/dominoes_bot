@@ -12,8 +12,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="apple-touch-icon" href="./bonefish-192.png">
     <title>Bonefish Dominoes</title>
-    <script type="module" crossorigin src="./assets/index-BCjSR02L.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-DlaaLUoO.css">
+    <script type="module" crossorigin src="./assets/index-CYWllwno.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DYGRJePm.css">
   </head>
   <body>
     <main id="home-page">
@@ -47,6 +47,13 @@
       <div class="table-viewport home-board-panel">
         <div id="home-board" aria-label="Example Fives board"></div>
       </div>
+      <footer class="home-about">
+        <details id="about">
+          <summary>About Bonefish</summary>
+          <p>Bonefish is a Fives dominoes engine inspired by Stockfish. It compares moves across possible opponent hands, using neural networks to guide its search. The engine runs in your browser.</p>
+          <p>Play a game and review your decisions afterward, or set up a position in Analysis to compare your options.</p>
+        </details>
+      </footer>
     </main>
     <main id="game-page" hidden>
       <header id="game-header" class="site-header">
@@ -104,19 +111,30 @@
         </section>
         <section id="review-panel" aria-label="Game review" hidden>
           <nav id="review-controls" aria-label="Replay navigation">
-            <button id="review-previous-decision" type="button">Previous decision</button>
-            <button id="review-previous" type="button">Previous</button>
-            <span id="review-position"></span>
-            <button id="review-next" type="button">Next</button>
-            <button id="review-next-decision" type="button">Next decision</button>
-            <button id="review-close" type="button">Close analysis</button>
-            <button id="review-back-overview" type="button">Overview</button>
+            <div class="review-nav-row" role="group" aria-label="Turn navigation">
+              <button id="review-previous-round" type="button" aria-label="Jump back to a round start"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v14m11-12-5 5 5 5m6-10-5 5 5 5"/></svg></button>
+              <button id="review-previous" type="button" aria-label="Previous turn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
+              <span id="review-position"></span>
+              <button id="review-next" type="button" aria-label="Next turn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+              <button id="review-next-round" type="button" aria-label="Start of next round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v14M9 7l5 5-5 5M3 7l5 5-5 5"/></svg></button>
+            </div>
+            <div class="review-nav-row" role="group" aria-label="Decision navigation">
+              <button id="review-previous-mistake" type="button" aria-label="Previous mistake or blunder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8a3.5 3.5 0 1 1 5 3.2c-1.4.7-1.5 1.4-1.5 3.3m0 3.5h.01M17 8l-4 4 4 4m5-8-4 4 4 4"/></svg></button>
+              <button id="review-previous-decision" type="button" aria-label="Previous decision"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
+              <span id="review-classification"></span>
+              <button id="review-next-decision" type="button" aria-label="Next decision"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+              <button id="review-next-mistake" type="button" aria-label="Next mistake or blunder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 8 4 4-4 4m5-8 4 4-4 4m8-8a3.5 3.5 0 1 1 5 3.2c-1.4.7-1.5 1.4-1.5 3.3m0 3.5h.01"/></svg></button>
+            </div>
           </nav>
           <div id="review-notice">
             <p id="review-description"></p>
             <ol id="review-moves" aria-label="Move rankings"></ol>
             <div id="review-status" role="status"></div>
             <button id="review-deepen" type="button" hidden>Continue analyzing</button>
+          </div>
+          <div id="review-exit-controls">
+            <button id="review-close" type="button">Close analysis</button>
+            <button id="review-back-overview" type="button">Overview</button>
           </div>
         </section>
       </section>
