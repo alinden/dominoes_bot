@@ -12,8 +12,8 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="apple-touch-icon" href="./bonefish-192.png">
     <title>Bonefish Dominoes</title>
-    <script type="module" crossorigin src="./assets/index-CYWllwno.js"></script>
-    <link rel="stylesheet" crossorigin href="./assets/index-DYGRJePm.css">
+    <script type="module" crossorigin src="./assets/index-z9adzBOi.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CPe4ghws.css">
   </head>
   <body>
     <main id="home-page">
@@ -34,7 +34,7 @@
         </section>
         <section>
           <h2>Choose your opponent</h2>
-          <p>Play <strong>Fast</strong> for quicker turns, or choose <strong>Full Strength</strong> to give Bonefish more time to think.</p>
+          <p>Play <strong>Jellyfish</strong> for a more approachable game, or take on <strong>Bonefish</strong> for the ultimate challenge.</p>
           <p>Both bots will challenge players at any level.</p>
           <p id="home-strength-settings" class="home-selection"></p>
         </section>
@@ -87,7 +87,7 @@
           <div id="overview-content" hidden>
             <p id="overview-rounds"></p>
             <h3>Score by round</h3>
-            <p class="score-legend"><span>You</span><span>Bonefish</span></p>
+            <p class="score-legend"><span>You</span><span id="opponent-score-legend">Bonefish</span></p>
             <div id="overview-graph">
               <div class="overview-plot">
                 <canvas id="overview-chart" aria-label="Cumulative score by round"></canvas>
@@ -145,10 +145,11 @@
       <h2 id="settings-title">Settings</h2>
       <form id="settings-form">
         <fieldset>
-          <legend>Bonefish strength</legend>
-          <div class="radio-toggle">
-            <label><input type="radio" name="strength" value="fast" checked><span>Fast</span></label>
-            <label><input type="radio" name="strength" value="full"><span>Full strength</span></label>
+          <legend>Opponent</legend>
+          <div class="radio-toggle opponent-toggle">
+            <label><input type="radio" name="strength" value="jellyfish"><span>Jellyfish (easy)</span></label>
+            <label><input type="radio" name="strength" value="fast" checked><span>Bonefish (hard)</span></label>
+            <label><input type="radio" name="strength" value="experimental"><span>Bonefish v2 (experimental)</span></label>
           </div>
         </fieldset>
         <fieldset>
@@ -234,7 +235,7 @@
         <li>Add up the exposed pips after each play, counting both halves of an exposed double. When the total is a multiple of five, you score that total.</li>
         <li>If you can’t play, draw from the boneyard until you can, or pass once it’s empty. Two passes in a row lock the board.</li>
         <li>Play your last tile to get dominoes and score the pips left in your opponent’s hand, rounded to the nearest five. On a lock, the lower hand scores the difference, also rounded to the nearest five.</li>
-        <li>Choose 150, 200, or 250 points in Settings. With Finish Round, win by ending a round at or above the target and ahead of Bonefish. A tie means another round. With Standard, the first player to reach the target wins, including during a round.</li>
+        <li>Choose 150, 200, or 250 points in Settings. With Finish Round, win by ending a round at or above the target and ahead of your opponent. A tie means another round. With Standard, the first player to reach the target wins, including during a round.</li>
       </ul>
       <h3>Controls</h3>
       <ul class="help-list">
