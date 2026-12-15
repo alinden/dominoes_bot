@@ -1,5 +1,5 @@
-const release = "055b4fc99161f615";
-const files = ["assets/engine.worker-CwEJzJng.js","assets/index-CPe4ghws.css","assets/index-z9adzBOi.js","bonefish-192.png","bonefish-512.png","bonefish-icon.svg","bonefish.jpg","bots/bonefish-gru.weights","bots/jellyfish-later.weights","bots/jellyfish-opening.weights","engine/dominoes.mjs","engine/dominoes.wasm","engine/immediate/late.weights","engine/immediate/opening.weights","engine/immediate/specialist.weights","engine/immediate/win-probability.txt","engine/late.weights","engine/opening.weights","engine/specialist.weights","engine/win-probability.txt","index.html","manifest.webmanifest"];
+const release = "8957bff69cea4a45";
+const files = ["assets/engine.worker-CwEJzJng.js","assets/index-BuvQA-j3.js","assets/index-TFoIQ6s7.css","bonefish-192.png","bonefish-512.png","bonefish-icon.svg","bonefish.jpg","bots/bonefish-gru.weights","bots/jellyfish-later.weights","bots/jellyfish-opening.weights","engine/dominoes.mjs","engine/dominoes.wasm","engine/immediate/late.weights","engine/immediate/opening.weights","engine/immediate/specialist.weights","engine/immediate/win-probability.txt","engine/late.weights","engine/opening.weights","engine/specialist.weights","engine/win-probability.txt","index.html","manifest.webmanifest"];
 const cachePrefix = `bonefish:${self.registration.scope}:`;
 const cacheName = cachePrefix + release;
 const scope = new URL(self.registration.scope);
