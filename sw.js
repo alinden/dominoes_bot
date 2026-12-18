@@ -1,4 +1,4 @@
-const release = "588cb31c77b44182";
+const release = "803879a2ed3f7554";
 const files = ["assets/engine.worker-DYMw1vXE.js","assets/index-CC7zi8Ji.css","assets/index-DUgpSxfP.js","bonefish-192.png","bonefish-512.png","bonefish-icon.svg","bonefish.jpg","bots/bonefish-finish-round-gru.weights","bots/bonefish-gru.weights","bots/jellyfish-later.weights","bots/jellyfish-opening.weights","engine/dominoes.mjs","engine/dominoes.wasm","engine/immediate/late.weights","engine/immediate/opening.weights","engine/immediate/specialist.weights","engine/immediate/win-probability.txt","engine/late.weights","engine/opening.weights","engine/specialist.weights","engine/win-probability.txt","index.html","manifest.webmanifest"];
 const cachePrefix = `bonefish:${self.registration.scope}:`;
 const cacheName = cachePrefix + release;
