@@ -170,9 +170,10 @@ The opponent model weights ship with the website source.
 
 Bonefish search gets 10 seconds for a free opening and two seconds for
 other moves. The timer starts after inference, and search time counts
-toward the wait before a move is shown. Jellyfish uses a two-second minimum for every action. For Bonefish, draws
-and forced placements after drawing use a short pause, and forced passes
-and dominoes placements have no fixed wait.
+toward the wait before a move is shown. Jellyfish uses a two-second minimum
+for ordinary plays. Both opponents use a short pause for draws and forced
+placements after drawing, and play forced passes, immediate wins, and
+dominoes placements without a fixed wait.
 
 Use `npm --prefix web run build` to produce `web/dist`, including the
 service worker and its list of offline assets. To test installation and

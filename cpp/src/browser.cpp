@@ -304,7 +304,6 @@ struct Session {
     }
 
     int advance() {
-        const int jellyfish_delay = opponent == Opponent::jellyfish ? 2000 : 0;
         if (const auto winning = immediate_winning_move()) {
             if (debug) {
                 decision_log << "Immediate win. Chosen: ";
@@ -312,7 +311,7 @@ struct Session {
                 decision_log << '\n';
             }
             apply(*winning);
-            return jellyfish_delay;
+            return 0;
         }
         if (needs_inference()) {
             if (opponent == Opponent::bonefish && game.active_seat() == robot &&
@@ -327,17 +326,15 @@ struct Session {
         } else if (game.phase() == Phase::awaiting_deal) {
             deal();
         } else if (game.phase() == Phase::awaiting_highest_double) {
-            const auto hand_size = game.player(robot).hand.size();
             apply(PlayHighestDouble{});
-            if (game.player(robot).hand.size() < hand_size) return jellyfish_delay;
         } else if (game.phase() == Phase::playing && game.active_seat() == robot) {
             const auto chosen = choose();
             int minimum_ms = 0;
-            if (!jellyfish_delay && !std::holds_alternative<Pass>(chosen)) {
+            if (!std::holds_alternative<Pass>(chosen)) {
                 const bool forced_placement_after_draw = turn_draws > 0 && std::holds_alternative<Move>(chosen)
                     && (game.board().shape() == BoardShape::spinner_only || game.legal_moves().size() == 1);
                 minimum_ms = std::holds_alternative<Draw>(chosen) || forced_placement_after_draw
-                    ? 450 : static_cast<int>(bot.move_budget().count());
+                    ? 450 : opponent == Opponent::jellyfish ? 2000 : static_cast<int>(bot.move_budget().count());
             }
             if (debug) {
                 decision_log << "Chosen: ";
@@ -345,7 +342,6 @@ struct Session {
                 decision_log << '\n';
             }
             apply(chosen);
-            if (jellyfish_delay) return jellyfish_delay;
             if (game.winner() || (last_round && last_round->reason == RoundEnd::dominoes)) return 0;
             return minimum_ms;
         }
