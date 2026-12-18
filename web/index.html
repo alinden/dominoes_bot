@@ -3,12 +3,14 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="description" content="Play Fives dominoes against Bonefish. The opponent runs right in your browser.">
+    <meta name="description" content="Play Fives dominoes online for free against an AI built to challenge experienced players. Review your games and analyze positions.">
     <meta name="theme-color" content="#101613">
     <meta property="og:title" content="Bonefish Dominoes">
-    <meta property="og:description" content="Play Fives dominoes against an opponent that runs in your browser.">
+    <meta property="og:description" content="Play Fives dominoes online for free against an AI built to challenge experienced players. Review your games and analyze positions.">
     <meta property="og:image" content="https://alinden.github.io/dominoes_bot/bonefish.jpg">
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%bonefish-icon.svg">
+    <link rel="manifest" href="%BASE_URL%manifest.webmanifest">
+    <link rel="apple-touch-icon" href="%BASE_URL%bonefish-192.png">
     <title>Bonefish Dominoes</title>
   </head>
   <body>
@@ -24,19 +26,14 @@
       </header>
       <div class="home-features">
         <section>
-          <h2>Choose your rules</h2>
-          <p>Play to 150, 200 or 250. Choose <strong>Standard</strong> to end the game as soon as someone hits the target or <strong>Finish Round</strong> to always play to the end of the round.</p>
-          <p id="home-rule-settings" class="home-selection"></p>
-        </section>
-        <section>
-          <h2>Choose your opponent</h2>
-          <p>Play <strong>Fast</strong> for quicker turns, or choose <strong>Full Strength</strong> to give Bonefish more time to think.</p>
-          <p>Both bots will challenge players at any level.</p>
-          <p id="home-strength-settings" class="home-selection"></p>
+          <h2>A new challenge for dominoes players</h2>
+          <p>Play Fives dominoes online for free against an AI built to challenge even the most experienced players.</p>
+          <p>The goal of this project is to push the boundaries of computer dominoes and develop the world's strongest dominoes AI. Players of all skill levels are invited to learn the game, sharpen their skills, and put the AI to the test.</p>
+          <p>To help you improve, game review lets you replay your games and see how the engine evaluates your moves, while analysis lets you set up and explore any position.</p>
         </section>
         <section>
           <h2>Ready to start?</h2>
-          <p>After you play, look at the analysis to see where you could have improved.</p>
+          <p>Jump straight into a game or customize your game in the settings menu.</p>
           <div class="home-play-area"><a class="home-play" href="#play">Play now</a></div>
         </section>
       </div>
@@ -57,6 +54,7 @@
           <summary aria-label="Menu"><span class="menu-icon" aria-hidden="true"><span></span><span></span><span></span></span></summary>
           <nav aria-label="Main menu">
             <a id="menu-home" href="#">Home</a>
+            <button id="offline-update" type="button" hidden>Update app</button>
             <button id="settings-button" type="button">Settings</button>
             <button id="history-button" type="button">Game history</button>
             <button id="help-button" type="button">How to play</button>
@@ -76,7 +74,7 @@
           <div id="overview-content" hidden>
             <p id="overview-rounds"></p>
             <h3>Score by round</h3>
-            <p class="score-legend"><span>You</span><span>Bonefish</span></p>
+            <p class="score-legend"><span>You</span><span id="opponent-score-legend">Bonefish</span></p>
             <div id="overview-graph">
               <div class="overview-plot">
                 <canvas id="overview-chart" aria-label="Cumulative score by round"></canvas>
@@ -100,19 +98,30 @@
         </section>
         <section id="review-panel" aria-label="Game review" hidden>
           <nav id="review-controls" aria-label="Replay navigation">
-            <button id="review-previous-decision" type="button">Previous decision</button>
-            <button id="review-previous" type="button">Previous</button>
-            <span id="review-position"></span>
-            <button id="review-next" type="button">Next</button>
-            <button id="review-next-decision" type="button">Next decision</button>
-            <button id="review-close" type="button">Close analysis</button>
-            <button id="review-back-overview" type="button">Overview</button>
+            <div class="review-nav-row" role="group" aria-label="Turn navigation">
+              <button id="review-previous-round" type="button" aria-label="Jump back to a round start"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v14m11-12-5 5 5 5m6-10-5 5 5 5"/></svg></button>
+              <button id="review-previous" type="button" aria-label="Previous turn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
+              <span id="review-position"></span>
+              <button id="review-next" type="button" aria-label="Next turn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+              <button id="review-next-round" type="button" aria-label="Start of next round"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v14M9 7l5 5-5 5M3 7l5 5-5 5"/></svg></button>
+            </div>
+            <div class="review-nav-row" role="group" aria-label="Decision navigation">
+              <button id="review-previous-mistake" type="button" aria-label="Previous mistake or blunder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8a3.5 3.5 0 1 1 5 3.2c-1.4.7-1.5 1.4-1.5 3.3m0 3.5h.01M17 8l-4 4 4 4m5-8-4 4 4 4"/></svg></button>
+              <button id="review-previous-decision" type="button" aria-label="Previous decision"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
+              <span id="review-classification"></span>
+              <button id="review-next-decision" type="button" aria-label="Next decision"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+              <button id="review-next-mistake" type="button" aria-label="Next mistake or blunder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m2 8 4 4-4 4m5-8 4 4-4 4m8-8a3.5 3.5 0 1 1 5 3.2c-1.4.7-1.5 1.4-1.5 3.3m0 3.5h.01"/></svg></button>
+            </div>
           </nav>
           <div id="review-notice">
             <p id="review-description"></p>
             <ol id="review-moves" aria-label="Move rankings"></ol>
             <div id="review-status" role="status"></div>
             <button id="review-deepen" type="button" hidden>Continue analyzing</button>
+          </div>
+          <div id="review-exit-controls">
+            <button id="review-close" type="button">Close analysis</button>
+            <button id="review-back-overview" type="button">Overview</button>
           </div>
         </section>
       </section>
@@ -123,12 +132,13 @@
       <h2 id="settings-title">Settings</h2>
       <form id="settings-form">
         <fieldset>
-          <legend>Bonefish strength</legend>
+          <legend>Opponent</legend>
           <div class="radio-toggle">
-            <label><input type="radio" name="strength" value="fast" checked><span>Fast</span></label>
-            <label><input type="radio" name="strength" value="full"><span>Full strength</span></label>
+            <label><input type="radio" name="strength" value="jellyfish"><span>Jellyfish (easy)</span></label>
+            <label><input type="radio" name="strength" value="fast" checked><span>Bonefish (hard)</span></label>
           </div>
         </fieldset>
+        <p id="jellyfish-standard-only" hidden>Jellyfish is currently available with Standard rules.</p>
         <fieldset>
           <legend>Winning score</legend>
           <div class="radio-toggle score-target-toggle">
@@ -212,7 +222,7 @@
         <li>Add up the exposed pips after each play, counting both halves of an exposed double. When the total is a multiple of five, you score that total.</li>
         <li>If you can’t play, draw from the boneyard until you can, or pass once it’s empty. Two passes in a row lock the board.</li>
         <li>Play your last tile to get dominoes and score the pips left in your opponent’s hand, rounded to the nearest five. On a lock, the lower hand scores the difference, also rounded to the nearest five.</li>
-        <li>Choose 150, 200, or 250 points in Settings. With Finish Round, win by ending a round at or above the target and ahead of Bonefish. A tie means another round. With Standard, the first player to reach the target wins, including during a round.</li>
+        <li>Choose 150, 200, or 250 points in Settings. With Finish Round, win by ending a round at or above the target and ahead of your opponent. A tie means another round. With Standard, the first player to reach the target wins, including during a round.</li>
       </ul>
       <h3>Controls</h3>
       <ul class="help-list">

@@ -1,11 +1,12 @@
 import type { GameEnding, Settings, TargetScore } from './protocol';
 
 const storageKey = 'bonefish.game-history';
-export const strengths = ['easy', 'fast', 'full'] as const;
+export const strengths = ['jellyfish', 'fast', 'easy', 'full'] as const;
 const outcomes = ['wins', 'losses'] as const;
 type GameHistory = Record<typeof strengths[number], Record<typeof outcomes[number], number>>;
 
 const emptyHistory = (): GameHistory => ({
+  jellyfish: { wins: 0, losses: 0 },
   easy: { wins: 0, losses: 0 },
   fast: { wins: 0, losses: 0 },
   full: { wins: 0, losses: 0 },
@@ -23,12 +24,18 @@ export function readGameHistory(target: TargetScore, ending: GameEnding) {
   try {
     const saved = localStorage.getItem(key);
     if (!saved) return history;
-    const data = JSON.parse(saved) as Partial<GameHistory> | null;
+    const data = JSON.parse(saved) as (Partial<GameHistory> & { experimental?: GameHistory['fast'] }) | null;
     for (const strength of strengths) {
       for (const outcome of outcomes) {
         const count = data?.[strength]?.[outcome];
         history[strength][outcome] = typeof count === 'number' && Number.isSafeInteger(count) && count >= 0
           ? count : 0;
+      }
+    }
+    for (const outcome of outcomes) {
+      const legacy = data?.experimental?.[outcome];
+      if (typeof legacy === 'number' && Number.isSafeInteger(legacy) && legacy >= 0) {
+        history.fast[outcome] += legacy;
       }
     }
   } catch {

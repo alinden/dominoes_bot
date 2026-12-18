@@ -10,10 +10,11 @@ namespace dominoes {
 
 ComputerPlayer::ComputerPlayer(const Game& game, std::mt19937& random, unsigned seed, Strength strength,
                                const NeuralSearch& model, const WinProbability& probabilities,
-                               std::ostream* log, std::size_t workers, Seat seat)
+                               std::ostream* log, std::size_t workers, Seat seat,
+                               std::optional<std::chrono::milliseconds> non_opening_budget)
     : human(seat == Seat::first ? Seat::second : Seat::first), robot(seat),
       game(game), random(random), inference_random(seed ^ 0x9e3779b9U), strength(strength),
-      model(model), probabilities(probabilities), phases(model.phases()), log(log), workers(workers) {}
+      non_opening_budget(non_opening_budget), model(model), probabilities(probabilities), phases(model.phases()), log(log), workers(workers) {}
 
 SettlementSearchOptions ComputerPlayer::search_options() const {
     auto options = model.options(phases);
@@ -63,12 +64,36 @@ void ComputerPlayer::observe(const TurnResult& result, std::optional<Game> previ
 }
 
 void ComputerPlayer::infer() {
-    if (pending) infer_pending();
+    update_hand_belief();
     if (needs_sampled_inference()) prepare_samples();
+}
+
+void ComputerPlayer::update_hand_belief() {
+    if (pending) infer_pending();
+}
+
+void ComputerPlayer::prepare_learned_samples(
+    const std::function<void(std::span<SearchSample>)>& reweight, bool full_distribution,
+    bool require_choice) {
+    const auto placement = require_choice && pending ? pending->placement : std::nullopt;
+    const auto previous = placement ? before : std::nullopt;
+    update_hand_belief();
+    if (!candidates || game.active_seat() != robot) return;
+    if (require_choice && (!previous || !candidates->placement_offers_choice(*previous, *placement))) {
+        if (needs_sampled_inference()) prepare_samples();
+        return;
+    }
+    auto samples = full_distribution
+        ? candidates->sample_reweighted(game, 64, random, reweight)
+        : candidates->sample_for_search(game, 64, random, false);
+    if (samples.worlds.empty()) return;
+    if (!full_distribution) reweight(samples.worlds);
+    prepared_samples = std::move(samples);
 }
 
 std::chrono::milliseconds ComputerPlayer::move_budget() const {
     const bool opening = game.board().size() == 0;
+    if (!opening && non_opening_budget) return *non_opening_budget;
     if (strength == Strength::full) return std::chrono::seconds(opening ? 30 : 10);
     return std::chrono::seconds(opening ? 10 : 2);
 }
@@ -109,23 +134,31 @@ DecisionSamples ComputerPlayer::sample_move_hands() {
     return candidates->sample_for_search(game, 64, random);
 }
 
-void ComputerPlayer::prepare_samples() {
-    auto& samples = prepared_samples.emplace(sample_move_hands());
-    if (samples.worlds.empty()) return;
-    const auto options = search_options();
-    if (log) original_samples = samples.worlds;
-    const auto start = std::chrono::steady_clock::now();
+std::vector<std::pair<TileMask, double>> ComputerPlayer::hand_weights() const {
+    return candidates ? candidates->hand_weights() : std::vector<std::pair<TileMask, double>>{};
+}
+
+SampledInferenceReport ComputerPlayer::reweight_backlog(
+    std::span<SearchSample> samples, std::chrono::steady_clock::time_point deadline) const {
+    if (!candidates || skipped_moves.empty()) return {};
     std::vector<HandInferenceEvidence> evidence;
     evidence.reserve(skipped_moves.size());
     for (auto earlier = skipped_moves.rbegin(); earlier != skipped_moves.rend(); ++earlier) {
         evidence.push_back({std::cref(earlier->before), earlier->move,
                             known_removed & ~earlier->removed_before});
     }
-    const auto report = candidates->reweight_samples(
-        samples.worlds, evidence, inference_random, start + std::chrono::seconds(2), options);
+    return candidates->reweight_samples(samples, evidence, inference_random, deadline, search_options());
+}
+
+void ComputerPlayer::prepare_samples() {
+    auto& samples = prepared_samples.emplace(sample_move_hands());
+    if (samples.worlds.empty()) return;
+    if (log) original_samples = samples.worlds;
+    const auto start = std::chrono::steady_clock::now();
+    const auto report = reweight_backlog(samples.worlds, start + std::chrono::seconds(2));
     if (log) {
         auto& decision_log = *log;
-        decision_log << "Sampled-hand inference: " << report.moves_checked << '/' << evidence.size()
+        decision_log << "Sampled-hand inference: " << report.moves_checked << '/' << skipped_moves.size()
                      << " backlog moves checked; " << report.downweighted << '/' << report.hands_checked
                      << " distinct hands downweighted"
                      << (report.timed_out ? " (deadline reached)" : "")
@@ -150,7 +183,10 @@ void ComputerPlayer::prepare_samples() {
     }
 }
 
-Action ComputerPlayer::choose() {
+Action ComputerPlayer::choose(std::span<const Action> root_actions,
+                              std::optional<RootPruningCheckpoint> root_pruning,
+                              TimedSearchResult* diagnostic,
+                              const std::function<void(std::span<const SearchSample>, const TimedSearchResult&)>& audit) {
     if (log) {
         auto& decision_log = *log;
         decision_log << "Bonefish turn | " << game.board().size() << " tiles placed | You "
@@ -166,8 +202,8 @@ Action ComputerPlayer::choose() {
         auto samples = prepared_samples ? std::move(*prepared_samples) : sample_move_hands();
         if (!samples.worlds.empty()) {
             const auto options = search_options();
-            auto search = search_until(game, robot, settlement_depth(game), samples.worlds, deadline, workers, options);
-            if (strength == Strength::full && !prepared_samples) {
+            auto search = search_until(game, robot, settlement_depth(game), samples.worlds, deadline, workers, options, {}, root_actions, root_pruning);
+            if (strength == Strength::full && !prepared_samples && root_actions.empty() && !root_pruning) {
                 // Refine the hidden-world average after the initial worlds settle.
                 // Keep the smaller completed result if the wider pass runs out of time.
                 for (std::size_t breadth = 128; breadth <= 1024 && search.reached_round_end &&
@@ -191,6 +227,8 @@ Action ComputerPlayer::choose() {
                 if (search.reached_round_end) decision_log << "Search reached round settlement.\n";
                 if (!search.scores.empty()) log_search_scores(decision_log, search.depth, samples, search.scores);
             }
+            if (audit) audit(samples.worlds, search);
+            if (diagnostic) *diagnostic = std::move(search);
             if (chosen) return *chosen;
         }
     }

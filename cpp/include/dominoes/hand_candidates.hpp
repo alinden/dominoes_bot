@@ -69,11 +69,16 @@ public:
         std::mt19937 random, std::chrono::steady_clock::time_point deadline,
         const SettlementSearchOptions& options) const;
     std::vector<SearchSample> sample(const Game& position, std::size_t count,
-                                     std::mt19937& random) const;
+                                     std::mt19937& random, bool use_weights = true) const;
     DecisionSamples sample_for_search(const Game& position, std::size_t breadth,
-                                      std::mt19937& random) const;
+                                      std::mt19937& random, bool use_weights = true) const;
+    DecisionSamples sample_reweighted(const Game& position, std::size_t breadth, std::mt19937& random,
+        const std::function<void(std::span<SearchSample>)>& reweight) const;
     void log_estimates(std::ostream& log, std::span<const Domino> actual_hand) const;
+    std::vector<std::pair<TileMask, double>> hand_weights() const;
+    std::size_t feasible_hand_count() const { return hands_.size(); }
     std::vector<std::vector<Domino>> feasible_hands() const;
+    bool placement_offers_choice(const Game& before, Move played) const;
     TileMask possible_opponent_tiles() const;
     TileMask possible_boneyard_tiles(const Game& position) const;
     std::optional<Game> compatible_position(const Game& position, TileMask required, TileMask excluded,

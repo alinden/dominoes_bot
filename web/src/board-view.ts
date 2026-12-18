@@ -219,7 +219,7 @@ export function renderBoardSnapshot(viewport: HTMLElement, state: BoardPosition)
   viewport.replaceChildren(createTable(viewport, state, true).table);
 }
 
-export function renderBoard(root: HTMLElement, state: GameState, review = false) {
+export function renderBoard(root: HTMLElement, state: GameState, review = false, opponent = 'Bonefish') {
   if (!review) reviewBoards.delete(root);
   if (!root.firstChild) {
     for (const className of ['tile-hand bot-hand', 'tile-hand boneyard', 'table-viewport', 'tile-hand human-hand']) {
@@ -245,7 +245,7 @@ export function renderBoard(root: HTMLElement, state: GameState, review = false)
       return button;
     }));
   };
-  showTiles(robot, `Bonefish${state.active === 1 ? '*' : ''} (${state.botScore})`, state.botHand);
+  showTiles(robot, `${opponent}${state.active === 1 ? '*' : ''} (${state.botScore})`, state.botHand);
   showTiles(boneyard, 'Boneyard', Array<number>(state.boneyard).fill(-1));
   showTiles(human, `You${state.active === 0 ? '*' : ''} (${state.humanScore})`, state.humanHand, true);
 

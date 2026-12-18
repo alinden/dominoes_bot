@@ -16,23 +16,19 @@ for each feasible hand. Plays, draws, and passes rule out hands that conflict
 with the rules. For example, a draw means the player had no playable tile
 before they drew.
 
-Bayesian inference adds softer evidence from the move the opponent chose.
-It reconstructs a candidate hand, then scores the move and its
-alternatives from the opponent's perspective using sampled hidden tiles.
-In the browser, it downweights a hand only when a shallow neural search and a
-deeper check with fresh samples both favor the same alternative by more than
-0.15 on the engine's −1 to +1 value scale. The smaller of those gaps sets
-the penalty, from no reduction at 0.15 to a multiplier of 0.10 at 0.60.
-If inference runs out of time, it keeps the hard evidence and skips
-reweighting for that move.
-Once inference first completes in a round, later turns use any remaining
-budget to revisit skipped moves, newest first. The browser can rewind past
-a single forced draw followed by a play because that play reveals the
-drawn tile. It stops where a draw sequence leaves a tile unidentified.
-When moves remain pending, the browser also checks them against the sampled
-hands for its next action. Those temporary weights affect that search's
-expected values. The persistent hand distribution and backlog are kept for
-regular inference.
+Bonefish's browser opponent and analysis modes use a 32-unit GRU
+(gated recurrent unit) to encode the observed action history. A hand ranker
+uses that encoding and the current position to score whole feasible hands.
+The engine uses separate GRU weights for Standard and Finish Round and
+samples search worlds from the resulting distribution. Review reconstructs
+what the player knew at the selected turn, including their own draws and
+only the public actions of their opponent.
+
+The native terminal engine and historical comparison runs also support
+search-based Bayesian inference. It tests observed moves against alternatives
+under a candidate opponent hand and downweights hands when the played move
+would have been substantially worse. Hard constraints apply before either
+inference method.
 
 ### Search sampled futures
 
@@ -166,22 +162,28 @@ npm --prefix web ci
 npm --prefix web run dev
 ```
 
-Fast and Full Strength use a nominal breadth of 64 sampled worlds. Fast
-searches toward round settlement with 10 seconds for an opening choice
-and two seconds for other moves. Full Strength uses 30 seconds for an
-opening choice and 10 seconds for other moves. If Full Strength's initial worlds settle early, it tries wider samples
-when they can be drawn from the same hand estimates. Regular hand inference considers up to 1,000
-hands, with a two-second cap for Fast and a 10-second cap for Full Strength.
-Sampled-hand inference can spend up to two more seconds on pending moves.
+The browser offers two opponents. Bonefish uses learned hand inference and
+searches with a nominal breadth of 64 sampled worlds. Jellyfish ranks legal
+moves from public information and its own hand through seven tiles placed,
+then switches to search. Jellyfish is available under Standard rules.
+The opponent model weights ship with the website source.
 
-In Fast and Full Strength, the move timer starts after inference. Search time
-counts toward the wait before a move is shown. Fast uses 10 seconds for
-opening choices and two seconds on later turns. Full Strength uses 30 seconds
-for opening choices and 10 seconds on later turns. Draws and placements with only one legal end
-after drawing use a short pause. Forced passes and dominoes placements have
-no fixed wait.
+Bonefish search gets 10 seconds for a free opening and two seconds for
+other moves. The timer starts after inference, and search time counts
+toward the wait before a move is shown. Jellyfish uses a two-second minimum
+for ordinary plays. Both opponents use a short pause for draws and forced
+placements after drawing, and play forced passes, immediate wins, and
+dominoes placements without a fixed wait.
 
-Use `npm --prefix web run build` to produce `web/dist`. With the
+Use `npm --prefix web run build` to produce `web/dist`, including the
+service worker and its list of offline assets. To test installation and
+offline play locally, run `npm --prefix web run preview` after building
+with both engine bundles in place. Visit once online to let the service
+worker cache the build, then close and reopen it offline. The development
+server skips service worker registration. When a new release is ready,
+choose **Update app** in the hamburger menu.
+
+With the
 `gh-pages` branch checked out as a sibling worktree at `../bonefish-pages`,
 run `bash web/deploy-pages.sh --dry-run` to preview the deployment or
 `bash web/deploy-pages.sh` to publish. Set `GH_PAGES_WORKTREE` for a
