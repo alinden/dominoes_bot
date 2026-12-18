@@ -71,11 +71,19 @@ std::vector<ScoredAction> score_sampled_actions(
     const Game& position, Seat perspective, int depth, std::span<const SearchSample> samples,
     std::size_t workers = 1, const SettlementSearchOptions& options = {{}, false});
 
+struct RootPruningCheckpoint {
+    int depth;
+    double score_gap;
+    std::size_t minimum_moves;
+};
+
 TimedSearchResult search_until(
     const Game& position, Seat perspective, int max_depth, std::span<const SearchSample> samples,
     std::chrono::steady_clock::time_point deadline, std::size_t workers = 1,
     const SettlementSearchOptions& options = {{}, false},
-    const std::function<void(const TimedSearchResult&)>& completed = {});
+    const std::function<void(const TimedSearchResult&)>& completed = {},
+    std::span<const Action> root_actions = {},
+    std::optional<RootPruningCheckpoint> root_pruning = std::nullopt);
 
 // One depth pass bounded by the remaining round, with no partial scores on timeout.
 TimedSearchResult search_to_round_end(
@@ -96,5 +104,18 @@ std::vector<TimedSearchResult> search_hands_at_depth(
     std::span<const std::vector<SearchSample>> hand_samples,
     std::chrono::steady_clock::time_point deadline, std::size_t workers,
     const SettlementSearchOptions& options = {});
+
+struct RootBoundsResult {
+    std::vector<ScoredAction> scores;
+    std::size_t evaluations = 0;
+    std::size_t pruned_moves = 0;
+    bool timed_out = false;
+};
+
+// Compare fixed-depth root policies on the same ordered actions and sampled worlds.
+RootBoundsResult benchmark_root_bounds(
+    const Game& position, Seat perspective, int depth, std::span<const SearchSample> worlds,
+    std::span<const Action> ordered_actions, std::chrono::steady_clock::time_point deadline,
+    const SettlementSearchOptions& options, bool prune);
 
 }  // namespace dominoes

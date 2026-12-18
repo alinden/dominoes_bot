@@ -1,5 +1,6 @@
 #include "dominoes/decision_log.hpp"
 #include "dominoes/computer_player.hpp"
+#include "dominoes/public_models.hpp"
 
 #include <emscripten/emscripten.h>
 
@@ -25,48 +26,35 @@ constexpr const char* directions[]{"left", "right", "up", "down"};
 std::optional<NeuralSearch> neural_models;
 std::optional<WinProbability> win_probability;
 MatchEnd model_ending = MatchEnd::finish_round;
+enum class Opponent { bonefish = 1, jellyfish };
+std::optional<public_models::HandRanker> hand_ranker;
+std::optional<public_models::PublicMoveScorer> jellyfish_opening, jellyfish_later;
 
-class AnalysisEvidence {
+class AnalysisHistory {
 public:
     void observe(const Game& before, const TurnResult& result) {
-        if (result.actor != robot) return;
-        if (std::holds_alternative<Draw>(result.action)) {
-            if (++draws == 2) {
-                moves.clear();
-                removed = 0;
-            }
-        } else if (const auto* move = std::get_if<Move>(&result.action)) {
-            if (draws == 0) {
-                moves.push_back({before, *move, removed});
-                removed |= tile_bit(move->tile);
-            }
-            draws = 0;
-        } else if (std::holds_alternative<Pass>(result.action) && draws > 0) {
-            moves.clear();
-            removed = 0;
-            draws = 0;
-        }
+        const auto drawn = result.actor == human && std::holds_alternative<Draw>(result.action)
+            ? std::optional{before.boneyard().front()} : std::nullopt;
+        events.push_back(public_models::event_features(public_models::features(before, human),
+                                                      result, human, drawn));
+        if (result.actor == robot && std::holds_alternative<Move>(result.action)) ++opponent_moves;
     }
 
-    SampledInferenceReport reweight(const HandCandidates& belief, std::span<SearchSample> worlds,
-                                    const SettlementSearchOptions& options) const {
-        std::vector<HandInferenceEvidence> evidence;
-        for (auto move = moves.rbegin(); move != moves.rend(); ++move) {
-            evidence.push_back({std::cref(move->before), move->move, removed & ~move->removed_before});
+    std::vector<SearchSample> sample(const Game& position, const HandCandidates& belief,
+                                     std::size_t breadth, std::mt19937& random) const {
+        if (!opponent_moves || !hand_ranker) {
+            return belief.sample_for_search(position, breadth, random, false).worlds;
         }
-        return belief.reweight_samples(worlds, evidence, std::mt19937(613),
-                                       std::chrono::steady_clock::now() + std::chrono::seconds(3), options);
+        return belief.sample_reweighted(position, breadth, random, [&](std::span<SearchSample> hands) {
+            hand_ranker->reweight(public_models::features(position, human), events, hands);
+        }).worlds;
     }
+
+    std::size_t inferred_moves() const { return hand_ranker ? opponent_moves : 0; }
 
 private:
-    struct Observation {
-        Game before;
-        Move move;
-        TileMask removed_before;
-    };
-    std::vector<Observation> moves;
-    TileMask removed = 0;
-    int draws = 0;
+    std::vector<public_models::Event> events;
+    std::size_t opponent_moves = 0;
 };
 
 struct Session {
@@ -92,7 +80,7 @@ struct Session {
         bool done = false;
         bool settled = false;
         bool round_end_frame = false;
-        std::optional<SampledInferenceReport> inference;
+        std::size_t inferred_moves = 0;
     };
     Game game;
     std::vector<ReplayRound> replay;
@@ -110,11 +98,33 @@ struct Session {
     bool debug;
     std::ostringstream decision_log;
     ComputerPlayer bot;
+    Opponent opponent;
+    std::vector<public_models::Event> history;
 
-    Session(unsigned seed, Strength strength, bool debug, int target, MatchEnd ending)
+    bool uses_public_scorer() const {
+        return opponent == Opponent::jellyfish && game.board().size() <= public_models::jellyfish_last_scored_board_size;
+    }
+
+    bool needs_inference() const {
+        return !uses_public_scorer() && bot.needs_inference();
+    }
+
+    const char* opponent_name() const {
+        return opponent == Opponent::jellyfish ? "Jellyfish" : "Bonefish";
+    }
+
+    Action choose() {
+        if (!uses_public_scorer()) return bot.choose();
+        const auto legal = game.legal_actions();
+        if (legal.size() == 1) return legal.front();
+        const auto& scorer = game.board().size() == 0 ? jellyfish_opening.value() : jellyfish_later.value();
+        return std::ranges::max(scorer.scores(game, robot, history, legal), {}, &ScoredAction::score).action;
+    }
+
+    Session(unsigned seed, Opponent opponent, bool debug, int target, MatchEnd ending)
         : game(0, 0, std::nullopt, target, ending), random(seed), debug(debug),
-          bot(game, random, seed, strength, neural_models.value(), win_probability.value(),
-              debug ? &decision_log : nullptr) {
+          bot(game, random, seed, Strength::fast, neural_models.value(), win_probability.value(),
+              debug ? &decision_log : nullptr), opponent(opponent) {
         if (debug) decision_log << "Game seed " << seed << '\n';
     }
 
@@ -128,6 +138,7 @@ struct Session {
         if (!game.deal(tiles)) throw std::logic_error("Engine rejected the deal");
         replay.push_back({game, {}});
         bot.start_round();
+        history.clear();
     }
 
     void show_turn_notice(std::string latest, bool completed) {
@@ -143,7 +154,7 @@ struct Session {
             show_turn_notice("Nobody had a double. Redealing.", true);
             return;
         }
-        const auto name = [](Seat seat) { return seat == human ? "You" : "Bonefish"; };
+        const auto name = [this](Seat seat) { return seat == human ? "You" : opponent_name(); };
         std::ostringstream out;
         const bool drew = std::holds_alternative<Draw>(result.action);
         if (drew) ++turn_draws;
@@ -177,7 +188,12 @@ struct Session {
 
     bool apply(const Action& action) {
         std::optional<Game> before;
-        if (bot.needs_position_before(action)) before = game;
+        // Update hard hand constraints during Jellyfish's scorer-only turns.
+        if (bot.needs_position_before(action) &&
+            (opponent != Opponent::jellyfish || game.board().size() >= public_models::jellyfish_last_scored_board_size)) before = game;
+        const auto context = public_models::features(game, robot);
+        const auto drawn = std::holds_alternative<Draw>(action) && !game.boneyard().empty()
+            ? std::optional{game.boneyard().front()} : std::nullopt;
         const bool decision = game.active_seat() == human && std::holds_alternative<Move>(action)
                               && game.legal_actions().size() > 1;
         const auto result = game.apply(action);
@@ -193,6 +209,9 @@ struct Session {
         }
         ++replay_size;
         if (!game.winner()) bot.observe(*result, std::move(before));
+        if (game.phase() == Phase::playing) {
+            history.push_back(public_models::event_features(context, *result, robot, drawn));
+        }
         return true;
     }
 
@@ -207,11 +226,11 @@ struct Session {
                                   position.player(robot).hand.size(), false);
             std::optional<Domino> previous_tile;
             std::optional<TurnResult> previous_action;
-            AnalysisEvidence evidence;
+            AnalysisHistory observations;
             for (std::size_t i = 0; i < index; ++i) {
                 const auto before = position;
                 const auto result = position.apply(round.actions[i]).value();
-                evidence.observe(before, result);
+                observations.observe(before, result);
                 belief.observe(position, result);
                 if (result.placement) previous_tile = result.placement->tile;
                 previous_action = result;
@@ -234,8 +253,8 @@ struct Session {
                 if (turn.scores.size() > 1) {
                     // Sample using what the player knew at this turn.
                     std::mt19937 sample_random(static_cast<unsigned>(index));
-                    turn.worlds = belief.sample_for_search(turn.position, 24, sample_random).worlds;
-                    turn.inference = evidence.reweight(belief, turn.worlds, bot.search_options());
+                    turn.worlds = observations.sample(turn.position, belief, 24, sample_random);
+                    turn.inferred_moves = observations.inferred_moves();
                 }
             }
             turn.done = turn.worlds.empty();
@@ -285,6 +304,7 @@ struct Session {
     }
 
     int advance() {
+        const int jellyfish_delay = opponent == Opponent::jellyfish ? 2000 : 0;
         if (const auto winning = immediate_winning_move()) {
             if (debug) {
                 decision_log << "Immediate win. Chosen: ";
@@ -292,18 +312,28 @@ struct Session {
                 decision_log << '\n';
             }
             apply(*winning);
-            return 0;
+            return jellyfish_delay;
         }
-        if (bot.needs_inference()) {
-            bot.infer();
+        if (needs_inference()) {
+            if (opponent == Opponent::bonefish && game.active_seat() == robot &&
+                bot.has_pending_move_inference() && game.legal_moves().size() > 1) {
+                bot.prepare_learned_samples([&](std::span<SearchSample> samples) {
+                    hand_ranker->reweight(public_models::features(game, robot), history, samples);
+                    if (debug) decision_log << "GRU scored " << samples.size() << " candidate hands\n";
+                }, true, true);
+            } else {
+                bot.infer();
+            }
         } else if (game.phase() == Phase::awaiting_deal) {
             deal();
         } else if (game.phase() == Phase::awaiting_highest_double) {
+            const auto hand_size = game.player(robot).hand.size();
             apply(PlayHighestDouble{});
+            if (game.player(robot).hand.size() < hand_size) return jellyfish_delay;
         } else if (game.phase() == Phase::playing && game.active_seat() == robot) {
-            const auto chosen = bot.choose();
+            const auto chosen = choose();
             int minimum_ms = 0;
-            if (!std::holds_alternative<Pass>(chosen)) {
+            if (!jellyfish_delay && !std::holds_alternative<Pass>(chosen)) {
                 const bool forced_placement_after_draw = turn_draws > 0 && std::holds_alternative<Move>(chosen)
                     && (game.board().shape() == BoardShape::spinner_only || game.legal_moves().size() == 1);
                 minimum_ms = std::holds_alternative<Draw>(chosen) || forced_placement_after_draw
@@ -315,6 +345,7 @@ struct Session {
                 decision_log << '\n';
             }
             apply(chosen);
+            if (jellyfish_delay) return jellyfish_delay;
             if (game.winner() || (last_round && last_round->reason == RoundEnd::dominoes)) return 0;
             return minimum_ms;
         }
@@ -379,8 +410,26 @@ EMSCRIPTEN_KEEPALIVE int load_neural_models(const char* opening_weights, const c
     }
 }
 
-EMSCRIPTEN_KEEPALIVE void start_game(unsigned seed, int strength, int debug, int target) {
-    session.emplace(seed, static_cast<Strength>(strength), debug != 0, target, model_ending);
+EMSCRIPTEN_KEEPALIVE int load_opponent_models(const char* opening, const char* later, const char* ranker) {
+    try {
+        if (opening && later) {
+            std::istringstream first(opening), rest(later);
+            public_models::PublicMoveScorer first_model(first), rest_model(rest);
+            jellyfish_opening.emplace(std::move(first_model));
+            jellyfish_later.emplace(std::move(rest_model));
+        }
+        if (ranker) {
+            std::istringstream weights(ranker);
+            hand_ranker.emplace(weights);
+        }
+        return 1;
+    } catch (const std::exception&) {
+        return 0;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE void start_game(unsigned seed, int opponent, int debug, int target) {
+    session.emplace(seed, static_cast<Opponent>(opponent), debug != 0, target, model_ending);
     session->deal();
 }
 
@@ -408,7 +457,7 @@ EMSCRIPTEN_KEEPALIVE const char* analyze_position(int target, int own, int other
     }
     if (!game.deal(tiles)) return "";
     HandCandidates belief(human, game.player(human).hand, game.player(robot).hand.size());
-    AnalysisEvidence evidence;
+    AnalysisHistory observations;
     const auto playable_mask = [](const Game& position) {
         TileMask mask = 0;
         for (auto end : position.board().playable_masks()) mask |= end;
@@ -443,7 +492,7 @@ EMSCRIPTEN_KEEPALIVE const char* analyze_position(int target, int own, int other
         const auto before = game;
         const auto result = game.apply(action);
         if (!result) return "";
-        evidence.observe(before, *result);
+        observations.observe(before, *result);
         belief.observe(game, *result);
         frames << (first_frame ? "" : ",");
         first_frame = false;
@@ -497,13 +546,12 @@ EMSCRIPTEN_KEEPALIVE const char* analyze_position(int target, int own, int other
         return response.c_str();
     }
     std::mt19937 random(613);
-    auto worlds = belief.sample_for_search(game, 64, random).worlds;
+    auto worlds = observations.sample(game, belief, 64, random);
     const auto phases = neural_models->phases();
     auto options = neural_models->options(phases);
     options.round_value = std::cref(*win_probability);
     const int max_depth = settlement_depth(game);
-    const auto inferred = evidence.reweight(belief, worlds, options);
-    out << "\"inferredMoves\":" << inferred.moves_checked << ',';
+    out << "\"inferredMoves\":" << observations.inferred_moves() << ',';
     const bool deepen = mode == 2;
     using Clock = std::chrono::steady_clock;
     const auto deadline = deepen ? Clock::time_point::max()
@@ -574,7 +622,7 @@ static void write_state(std::ostream& out, const Session& current, const Session
         << ",\"phase\":" << static_cast<int>(game.phase())
         << ",\"active\":" << seat_id(game.active_seat())
         << ",\"winner\":" << seat_id(game.winner())
-        << ",\"pendingInference\":" << (!review && current.bot.needs_inference() &&
+        << ",\"pendingInference\":" << (!review && current.needs_inference() &&
             !current.immediate_winning_move() ? "true" : "false")
         << ",\"inferenceTimedOut\":" << (current.bot.timed_out() ? "true" : "false")
         << ",\"roundEnded\":" << (round_ended ? "true" : "false")
@@ -684,7 +732,7 @@ EMSCRIPTEN_KEEPALIVE int load_review_history(const char* history) {
         ending = MatchEnd::immediate;
     }
     if (ending != model_ending) return 0;
-    session.emplace(0, Strength::fast, false, target, ending);
+    session.emplace(0, Opponent::bonefish, false, target, ending);
     auto& current = *session;
     for (in >> std::ws; !in.eof(); in >> std::ws) {
         auto tiles = Domino::all();
@@ -766,7 +814,7 @@ EMSCRIPTEN_KEEPALIVE const char* review_state() {
     out << ",\"count\":" << current.replay_size << ",\"decisions\":";
     write_array(out, current.decision_turns, [&](std::size_t index) { out << index; });
     out << ",\"depth\":" << turn.depth;
-    if (turn.inference) out << ",\"inferredMoves\":" << turn.inference->moves_checked;
+    if (turn.inferred_moves) out << ",\"inferredMoves\":" << turn.inferred_moves;
     out
         << ",\"canDeepen\":" << (!turn.worlds.empty() && !turn.settled &&
             turn.depth < NeuralSearch::max_depth(turn.position) ? "true" : "false")

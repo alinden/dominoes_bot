@@ -1,7 +1,7 @@
 import type { GameOverview, OverviewDecision } from './protocol';
 import { roundEndFrame } from './protocol';
 
-export function createOverview(panel: HTMLElement, jump: (index: number) => void) {
+export function createOverview(panel: HTMLElement, jump: (index: number) => void, opponentName: () => string) {
   const get = <T extends HTMLElement>(id: string) => panel.querySelector<T>(`#${id}`)!;
   const canvas = get<HTMLCanvasElement>('overview-chart');
   const first = get<HTMLButtonElement>('overview-review');
@@ -126,9 +126,9 @@ export function createOverview(panel: HTMLElement, jump: (index: number) => void
 
   const describeRound = (round: GameOverview['rounds'][number], index: number) => {
     const outcome = round.outcome === 0 ? 'You got dominoes'
-      : round.outcome === 1 ? 'Bonefish got dominoes'
+      : round.outcome === 1 ? `${opponentName()} got dominoes`
       : round.outcome === -2 ? 'Winning score reached' : 'Locked round';
-    return `Round ${index} · You ${round.human} / Bonefish ${round.bonefish} · ${outcome}`;
+    return `Round ${index} · You ${round.human} / ${opponentName()} ${round.bonefish} · ${outcome}`;
   };
   new ResizeObserver(drawChart).observe(canvas);
 
@@ -181,7 +181,7 @@ export function createOverview(panel: HTMLElement, jump: (index: number) => void
       value.textContent = String(number);
       return [term, value];
     }));
-    const flagged = mistakes().sort((a, b) => b.gap - a.gap || a.turn - b.turn);
+    const flagged = mistakes().sort((a, b) => a.turn - b.turn);
     get('overview-mistakes').hidden = !flagged.length;
     get('overview-mistake-links').replaceChildren(...flagged.map(({ turn, result }) => {
       const { symbol, label, blunder } = mistakeStyle(result);
@@ -215,7 +215,7 @@ export function createOverview(panel: HTMLElement, jump: (index: number) => void
       get('overview-loading').textContent = '';
       const count = (outcome: number) => data.rounds.filter((round) => round.outcome === outcome).length;
       get('overview-rounds').textContent =
-        `You got dominoes ${count(0)} · Bonefish got dominoes ${count(1)} · Locked rounds ${count(-1)}`;
+        `You got dominoes ${count(0)} · ${opponentName()} got dominoes ${count(1)} · Locked rounds ${count(-1)}`;
       first.disabled = data.count === 0;
       first.textContent = data.decisions.length ? 'Review first decision' : 'Review first turn';
       first.onclick = () => jump(data.decisions[0] ?? 0);

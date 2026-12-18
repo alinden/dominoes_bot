@@ -152,6 +152,23 @@ std::discrete_distribution<std::size_t> HandCandidates::weighted_picker() const 
     return {weights.begin(), weights.end()};
 }
 
+bool HandCandidates::placement_offers_choice(const Game& before, Move played) const {
+    if (hands_.size() <= 1) return false;
+    const auto observed = before.canonical_move(played);
+    const auto possible = possible_opponent_tiles() | tile_bit(played.tile);
+    const auto playable = before.board().playable_masks();
+    for (std::size_t i = 0; i < playable.size(); ++i) {
+        const auto direction = static_cast<Direction>(i);
+        const auto eligible = possible & playable[i];
+        for (auto tile : Domino::all()) {
+            if ((eligible & tile_bit(tile)) && before.canonical_move({tile, direction}) != observed) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 TileMask HandCandidates::possible_opponent_tiles() const {
     TileMask possible = 0;
     for (const auto& candidate : hands_) possible |= candidate.hand;
@@ -244,6 +261,13 @@ void HandCandidates::log_estimates(std::ostream& log, std::span<const Domino> ac
     log << summary.str();
 }
 
+std::vector<std::pair<TileMask, double>> HandCandidates::hand_weights() const {
+    std::vector<std::pair<TileMask, double>> weights;
+    weights.reserve(hands_.size());
+    for (const auto& candidate : hands_) weights.emplace_back(candidate.hand, candidate.weight);
+    return weights;
+}
+
 std::vector<std::vector<Domino>> HandCandidates::feasible_hands() const {
     std::vector<std::vector<Domino>> result;
     result.reserve(hands_.size());
@@ -275,17 +299,18 @@ std::vector<std::vector<Domino>> HandCandidates::sample_distinct_hands(
 }
 
 std::vector<SearchSample> HandCandidates::sample(const Game& position, std::size_t count,
-                                                 std::mt19937& random) const {
+                                                 std::mt19937& random, bool use_weights) const {
     if (hands_.empty()) {
         return {};
     }
     const Mask unknown = unknown_tiles(position, observer_);
     std::uniform_int_distribution<std::size_t> pick(0, hands_.size() - 1);
-    auto weighted = bayesian_ ? weighted_picker() : std::discrete_distribution<std::size_t>{};
+    const bool weighted_sampling = bayesian_ && use_weights;
+    auto weighted = weighted_sampling ? weighted_picker() : std::discrete_distribution<std::size_t>{};
     std::vector<SearchSample> result;
     result.reserve(count);
     while (result.size() < count) {
-        const Mask hand = hands_[bayesian_ ? weighted(random) : pick(random)].hand;
+        const Mask hand = hands_[weighted_sampling ? weighted(random) : pick(random)].hand;
         auto draw_order = tiles_from(unknown & ~hand);
         std::shuffle(draw_order.begin(), draw_order.end(), random);
         result.push_back({tiles_from(hand), std::move(draw_order), 1.0});
@@ -476,10 +501,10 @@ void log_inference(std::ostream& log, const InferenceReport& report) {
 }
 
 DecisionSamples HandCandidates::sample_for_search(const Game& position, std::size_t breadth,
-                                                   std::mt19937& random) const {
+                                                   std::mt19937& random, bool use_weights) const {
     constexpr std::size_t exhaustive_hand_limit = 32;
     if (hands_.empty() || hands_.size() > exhaustive_hand_limit) {
-        return {sample(position, breadth, random)};
+        return {sample(position, breadth, random, use_weights)};
     }
 
     constexpr std::array<std::size_t, 4> permutations{1, 1, 2, 6};
@@ -497,7 +522,7 @@ DecisionSamples HandCandidates::sample_for_search(const Game& position, std::siz
         const auto hand = tiles_from(candidate.hand);
         auto draw_order = tiles_from(unknown & ~candidate.hand);
         const auto draw_count = draws_per_hand + (index < extra_draws);
-        const double weight = candidate.weight / draw_count;
+        const double weight = (use_weights ? candidate.weight : 1.0) / draw_count;
         for (std::size_t i = 0; i < draw_count; ++i) {
             if (!all_draw_orders) std::shuffle(draw_order.begin(), draw_order.end(), random);
             result.worlds.push_back({hand, draw_order, weight});
@@ -505,6 +530,24 @@ DecisionSamples HandCandidates::sample_for_search(const Game& position, std::siz
         }
     }
     return result;
+}
+
+DecisionSamples HandCandidates::sample_reweighted(
+    const Game& position, std::size_t breadth, std::mt19937& random,
+    const std::function<void(std::span<SearchSample>)>& reweight) const {
+    if (hands_.empty()) return {};
+    std::vector<SearchSample> hands;
+    hands.reserve(hands_.size());
+    for (const auto& candidate : hands_) {
+        hands.push_back({tiles_from(candidate.hand), {}, 1.0});
+    }
+    reweight(hands);
+    auto posterior = *this;
+    posterior.bayesian_ = true;
+    for (std::size_t i = 0; i < hands.size(); ++i) {
+        posterior.hands_[i].weight = hands[i].weight;
+    }
+    return posterior.sample_for_search(position, breadth, random);
 }
 
 }  // namespace dominoes

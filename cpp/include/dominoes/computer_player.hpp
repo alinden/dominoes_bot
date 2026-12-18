@@ -12,7 +12,8 @@ class ComputerPlayer {
 public:
     ComputerPlayer(const Game& game, std::mt19937& random, unsigned seed, Strength strength,
                    const NeuralSearch& model, const WinProbability& probabilities,
-                   std::ostream* log = nullptr, std::size_t workers = 1, Seat seat = Seat::second);
+                   std::ostream* log = nullptr, std::size_t workers = 1, Seat seat = Seat::second,
+                   std::optional<std::chrono::milliseconds> non_opening_budget = std::nullopt);
 
     void start_round();
     bool needs_position_before(const Action& action) const;
@@ -20,10 +21,19 @@ public:
     bool has_pending_move_inference() const { return pending.has_value(); }
     bool needs_inference() const { return has_pending_move_inference() || needs_sampled_inference(); }
     void infer();
+    void update_hand_belief();
+    void prepare_learned_samples(const std::function<void(std::span<SearchSample>)>& reweight,
+                                 bool full_distribution = false, bool require_choice = false);
     bool timed_out() const { return inference_timed_out; }
-    Action choose();
+    Action choose(std::span<const Action> root_actions = {},
+                  std::optional<RootPruningCheckpoint> root_pruning = std::nullopt,
+                  TimedSearchResult* diagnostic = nullptr,
+                  const std::function<void(std::span<const SearchSample>, const TimedSearchResult&)>& audit = {});
     std::chrono::milliseconds move_budget() const;
     SettlementSearchOptions search_options() const;
+    std::vector<std::pair<TileMask, double>> hand_weights() const;
+    SampledInferenceReport reweight_backlog(std::span<SearchSample> samples,
+        std::chrono::steady_clock::time_point deadline) const;
 
 private:
     const Seat human;
@@ -47,6 +57,7 @@ private:
     std::mt19937& random;
     std::mt19937 inference_random;
     Strength strength;
+    std::optional<std::chrono::milliseconds> non_opening_budget;
     const NeuralSearch& model;
     const WinProbability& probabilities;
     std::array<OrderingPhase, 3> phases;

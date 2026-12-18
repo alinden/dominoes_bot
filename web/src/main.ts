@@ -33,9 +33,13 @@ const reviewPrevious = get<HTMLButtonElement>('review-previous');
 const reviewNext = get<HTMLButtonElement>('review-next');
 const previousDecision = get<HTMLButtonElement>('review-previous-decision');
 const nextDecision = get<HTMLButtonElement>('review-next-decision');
+const previousRound = get<HTMLButtonElement>('review-previous-round');
+const nextRound = get<HTMLButtonElement>('review-next-round');
+const previousMistake = get<HTMLButtonElement>('review-previous-mistake');
+const nextMistake = get<HTMLButtonElement>('review-next-mistake');
 const deepenButton = get<HTMLButtonElement>('review-deepen');
 const overviewPanel = get('review-overview');
-const overview = createOverview(overviewPanel, openReplayTurn);
+const overview = createOverview(overviewPanel, openReplayTurn, opponentName);
 
 const engineUrl = new URL(`${import.meta.env.BASE_URL}engine/dominoes.mjs`, document.baseURI).href;
 const localHosts = ['localhost', '127.0.0.1', '[::1]'];
@@ -102,13 +106,20 @@ function updateControls() {
   setBoardMoves(disabled ? [] : state?.boardMoves ?? []);
 }
 
+const opponentLabels = { fast: 'Bonefish', jellyfish: 'Jellyfish' };
+
+function opponentName() {
+  return settings.strength === 'jellyfish' ? 'Jellyfish' : 'Bonefish';
+}
+
 function render(position: GameState, review = false) {
-  get('series').textContent = `Best of ${settings.bestOf} · Game ${game} · You ${wins[0]} / Bonefish ${wins[1]}`;
-  const strength = settings.strength === 'fast' ? 'Fast' : 'Full strength';
+  get('series').textContent = `Best of ${settings.bestOf} · Game ${game} · You ${wins[0]} / ${opponentName()} ${wins[1]}`;
+  const strength = opponentLabels[settings.strength];
   const ending = position.ending === 'immediate' ? 'Standard' : 'Finish Round';
   get('model-label').textContent = `${strength} · Play to ${position.target} · ${ending}`;
   boardView.classList.toggle('round-ended', position.roundEnded);
-  renderBoard(boardView, position, review);
+  renderBoard(boardView, position, review, opponentName());
+  get('opponent-score-legend').textContent = opponentName();
   if (review) {
     for (const [seat, points] of [position.humanPoints, position.botPoints].entries()) {
       if (points > 0) appendScoreGain(seat, scoreGainText(position, seat, points));
@@ -167,8 +178,8 @@ function showResult() {
   if (!state) return;
   const complete = seriesComplete();
   status.textContent = complete
-    ? state.winner === 0 ? 'You win the series.' : 'Bonefish wins the series.'
-    : state.winner === 0 ? 'You win this game.' : 'Bonefish wins this game.';
+    ? state.winner === 0 ? 'You win the series.' : `${opponentName()} wins the series.`
+    : state.winner === 0 ? 'You win this game.' : `${opponentName()} wins this game.`;
   next.hidden = complete;
   newSeries.hidden = !complete;
   boardView.querySelector('.human-hand')?.append(reviewButton);
@@ -204,9 +215,26 @@ function adjacentReview(frame: number, direction: -1 | 1) {
 }
 
 function adjacentDecision(frame: number, direction: -1 | 1) {
+  return adjacentRecordedTurn(decisionTurns, frame, direction);
+}
+
+function adjacentRecordedTurn(turns: number[], frame: number, direction: -1 | 1) {
   const turn = frame < 0 ? roundEndFrame(frame) : frame;
-  return direction === 1 ? decisionTurns.find((index) => index > turn)
-    : decisionTurns.filter((index) => index < turn || (frame < 0 && index === turn)).at(-1);
+  return direction === 1 ? turns.find((index) => index > turn)
+    : turns.filter((index) => index < turn || (frame < 0 && index === turn)).at(-1);
+}
+
+function adjacentRound(frame: number, direction: -1 | 1) {
+  const starts = [0, ...Array.from(roundEndingTurns.keys(), (turn) => turn + 1)]
+    .filter((turn) => turn < reviewCount);
+  return adjacentRecordedTurn(starts, frame, direction);
+}
+
+function adjacentMistake(frame: number, direction: -1 | 1) {
+  const flagged = Array.from(reviewedDecisions.entries())
+    .filter(([, review]) => review.judgment?.result === 'mistake' || review.judgment?.result === 'blunder')
+    .map(([turn]) => turn).sort((a, b) => a - b);
+  return adjacentRecordedTurn(flagged, frame, direction);
 }
 
 function updateReviewNavigation(frame: number) {
@@ -214,9 +242,16 @@ function updateReviewNavigation(frame: number) {
   reviewNext.disabled = adjacentReview(frame, 1) === undefined;
   previousDecision.disabled = adjacentDecision(frame, -1) === undefined;
   nextDecision.disabled = adjacentDecision(frame, 1) === undefined;
+  previousRound.disabled = adjacentRound(frame, -1) === undefined;
+  nextRound.disabled = adjacentRound(frame, 1) === undefined;
+  previousMistake.disabled = adjacentMistake(frame, -1) === undefined;
+  nextMistake.disabled = adjacentMistake(frame, 1) === undefined;
   get('review-position').textContent = frame < 0
     ? `End of round ${roundEndingTurns.get(roundEndFrame(frame))}`
-    : `Turn ${frame + 1} of ${reviewCount}`;
+    : `Turn ${frame + 1}`;
+  const judgment = frame < 0 ? undefined : currentReview?.judgment ?? reviewedDecisions.get(frame)?.judgment;
+  const labels = { best: 'Best', reasonable: 'Good', mistake: 'Mistake', blunder: 'Blunder', uncertain: 'Uncertain' };
+  get('review-classification').textContent = judgment ? labels[judgment.result] : '';
 }
 
 function selectReview(index: number) {
@@ -243,10 +278,10 @@ function renderReview(position: ReviewState, index: number) {
   const description = get('review-description');
   if (board.roundEnded) {
     description.textContent = played[1] === 5 ? 'Locked round.'
-      : actor === 0 ? 'You got dominoes.' : 'Bonefish got dominoes.';
+      : actor === 0 ? 'You got dominoes.' : `${opponentName()} got dominoes.`;
   } else if (actor < 0) description.textContent = 'Nobody had a double. Redeal.';
   else if (!moves.length) {
-    const name = actor === 0 ? 'You' : 'Bonefish';
+    const name = actor === 0 ? 'You' : opponentName();
     const action = played[1] === 4 ? 'drew' : played[1] === 5 ? 'passed' : `played ${describeAction(played, board)}`;
     description.textContent = `${name} ${action}${board.phase === 1 ? ' to start the round (forced)' : ''}.`;
   } else if (moves.length === 1) description.textContent = 'Forced move';
@@ -393,6 +428,7 @@ function recordDecision(index: number, review: ReviewState) {
   const best = withRecordedDecision(index, review);
   reviewedDecisions.set(index, best);
   if (best.judgment) overview.score({ turn: index, ...best.judgment });
+  if (reviewIndex !== undefined) updateReviewNavigation(reviewIndex);
 }
 
 function receive(reply: Reply) {
@@ -454,13 +490,13 @@ function receive(reply: Reply) {
   render(state);
 
   if (!reply.accepted) status.textContent = 'Illegal action.';
-  else if (state.pendingInference) queueAdvance('Thinking about what you might have…', 0);
+  else if (state.pendingInference) queueAdvance('Thinking...', 0);
   else if (state.winner >= 0) {
     showResult();
   } else if (state.phase === 0) queueAdvance('Dealing the next round…', state.roundEnded ? 5000 : 950);
   else if (state.phase === 1) queueAdvance('First turn, playing the highest double…', 1500);
   else if (state.active === 1) {
-    queueAdvance(state.inferenceTimedOut ? 'Hand inference timed out. Thinking...' : 'Thinking...', 0);
+    queueAdvance('Thinking...', 0);
   }
   else status.textContent = 'Your turn.';
   updateControls();
@@ -502,7 +538,7 @@ function submitAction(action: Action) {
 
 function readSettings(): Settings {
   return {
-    strength: strengthInput.value === 'full' ? 'full' : 'fast',
+    strength: endingInput.value === 'immediate' && strengthInput.value === 'jellyfish' ? 'jellyfish' : 'fast',
     bestOf: Number(bestOfInput.value),
     target: targetInput.value === '250' ? 250 : targetInput.value === '200' ? 200 : 150,
     ending: endingInput.value === 'immediate' ? 'immediate' : 'finish-round',
@@ -510,17 +546,16 @@ function readSettings(): Settings {
 }
 
 const settingsStorageKey = 'bonefish.settings';
-let hasSavedSettings = false;
 
 function loadSettings(): Settings {
   const defaults = readSettings();
   try {
     const saved = JSON.parse(localStorage.getItem(settingsStorageKey) ?? 'null') as Partial<Settings> | null;
-    hasSavedSettings = saved !== null && typeof saved === 'object' && !Array.isArray(saved);
+    const ending = saved?.ending === 'immediate' || saved?.ending === 'finish-round' ? saved.ending : defaults.ending;
     return {
       target: saved?.target === 150 || saved?.target === 200 || saved?.target === 250 ? saved.target : defaults.target,
-      ending: saved?.ending === 'immediate' || saved?.ending === 'finish-round' ? saved.ending : defaults.ending,
-      strength: saved?.strength === 'fast' || saved?.strength === 'full' ? saved.strength : defaults.strength,
+      ending,
+      strength: ending === 'immediate' && saved?.strength === 'jellyfish' ? 'jellyfish' : 'fast',
       bestOf: saved?.bestOf === 1 || saved?.bestOf === 3 || saved?.bestOf === 5 ? saved.bestOf : defaults.bestOf,
     };
   } catch {
@@ -549,11 +584,6 @@ function showPage() {
   get('menu-home').hidden = home;
   if (playing && !worker) startGame();
   if (home) {
-    const label = hasSavedSettings ? 'Selected' : 'Default';
-    const ending = settings.ending === 'immediate' ? 'Standard' : 'Finish Round';
-    const strength = settings.strength === 'full' ? 'Full Strength' : 'Fast';
-    get('home-rule-settings').textContent = `${label}: Play to ${settings.target}, ${ending}, Best of ${settings.bestOf}`;
-    get('home-strength-settings').textContent = `${label}: ${strength}`;
     renderBoardSnapshot(get('home-board'), {
       spinner: 14,
       lastPlayed: 20,
@@ -609,7 +639,7 @@ for (const target of [dialog, historyDialog, helpDialog]) {
 get('history-button').onclick = () => {
   const results = get('history-results');
   results.replaceChildren();
-  const strengthLabels = { easy: 'Easy', fast: 'Fast', full: 'Full strength' };
+  const strengthLabels = { ...opponentLabels, easy: 'Easy (legacy)', full: 'Full Strength (legacy)' };
   for (const target of [150, 200, 250] as const) {
     for (const ending of ['finish-round', 'immediate'] as const) {
       const totals = readGameHistory(target, ending);
@@ -620,7 +650,7 @@ get('history-button').onclick = () => {
       const endingLabel = ending === 'immediate' ? 'Standard' : 'Finish Round';
       table.createCaption().textContent = `${target} points · ${endingLabel}`;
       const header = table.createTHead().insertRow();
-      for (const label of ['Strength', 'Wins', 'Losses']) {
+      for (const label of ['Opponent', 'Wins', 'Losses']) {
         const heading = document.createElement('th');
         heading.scope = 'col';
         heading.textContent = label;
@@ -643,11 +673,19 @@ get('history-button').onclick = () => {
   openMenuDialog(historyDialog);
 };
 get('help-button').onclick = () => openMenuDialog(helpDialog);
+function syncOpponentOptions() {
+  const finishRound = endingInput.value === 'finish-round';
+  settingsForm.querySelector<HTMLInputElement>('input[value="jellyfish"]')!.disabled = finishRound;
+  if (finishRound && strengthInput.value === 'jellyfish') strengthInput.value = 'fast';
+  get('jellyfish-standard-only').hidden = !finishRound;
+}
+settingsForm.addEventListener('change', syncOpponentOptions);
 get('settings-button').onclick = () => {
   strengthInput.value = settings.strength;
   bestOfInput.value = String(settings.bestOf);
   targetInput.value = String(settings.target);
   endingInput.value = settings.ending;
+  syncOpponentOptions();
   openMenuDialog(dialog);
 };
 get('close-settings').onclick = () => dialog.close();
@@ -662,7 +700,6 @@ settingsForm.onsubmit = (event) => {
   settings = readSettings();
   try {
     localStorage.setItem(settingsStorageKey, JSON.stringify(settings));
-    hasSavedSettings = true;
   } catch {
     // Apply the settings for this session even when storage is unavailable.
   }
@@ -689,6 +726,10 @@ reviewPrevious.onclick = () => stepReview(adjacentReview, -1);
 reviewNext.onclick = () => stepReview(adjacentReview, 1);
 previousDecision.onclick = () => stepReview(adjacentDecision, -1);
 nextDecision.onclick = () => stepReview(adjacentDecision, 1);
+previousRound.onclick = () => stepReview(adjacentRound, -1);
+nextRound.onclick = () => stepReview(adjacentRound, 1);
+previousMistake.onclick = () => stepReview(adjacentMistake, -1);
+nextMistake.onclick = () => stepReview(adjacentMistake, 1);
 get('review-close').onclick = closeReview;
 function startReviewAnalysis() {
   const index = reviewIndex;
@@ -732,3 +773,38 @@ function startReviewAnalysis() {
 deepenButton.onclick = startReviewAnalysis;
 settings = loadSettings();
 showPage();
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  const updateButton = get<HTMLButtonElement>('offline-update');
+  const serviceWorker = navigator.serviceWorker;
+  let reloadForUpdate = false;
+  serviceWorker.addEventListener('controllerchange', () => {
+    if (reloadForUpdate) location.reload();
+  });
+  serviceWorker.register(new URL('sw.js', document.baseURI), { updateViaCache: 'none' }).then((registration) => {
+    const showUpdate = () => {
+      updateButton.hidden = !serviceWorker.controller || !registration.waiting;
+    };
+    const watchInstall = () => registration.installing?.addEventListener('statechange', showUpdate);
+    registration.addEventListener('updatefound', watchInstall);
+    serviceWorker.addEventListener('controllerchange', showUpdate);
+    watchInstall();
+    showUpdate();
+
+    updateButton.onclick = () => {
+      const waiting = registration.waiting;
+      if (!waiting) return;
+      if (hasUnfinishedGame() && !window.confirm('End this game and update the app?')) return;
+      reloadForUpdate = true;
+      window.removeEventListener('beforeunload', confirmLeaving);
+      waiting.postMessage('activate-update');
+    };
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        void registration.update().catch(() => {});
+      }
+    });
+  }).catch((error) => {
+    console.warn('Offline setup failed.', error);
+  });
+}

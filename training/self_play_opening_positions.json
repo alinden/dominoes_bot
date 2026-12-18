@@ -1,0 +1,73 @@
+{
+  "positions": [
+    {
+      "source": {
+        "gameSeed": 2741014,
+        "round": 4,
+        "trajectory": "target/fast-self-play-300-run/games/2741014.txt"
+      },
+      "rules": {
+        "target": 250,
+        "ending": "immediate",
+        "opener": "player",
+        "startingHandSize": 7
+      },
+      "hand": [
+        [
+          6,
+          6
+        ],
+        [
+          6,
+          4
+        ],
+        [
+          6,
+          3
+        ],
+        [
+          6,
+          1
+        ],
+        [
+          6,
+          0
+        ],
+        [
+          1,
+          1
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "observed": {
+        "playerScore": 100,
+        "opponentScore": 40,
+        "opening": [
+          6,
+          4
+        ]
+      },
+      "scorePairsToTest": [
+        [
+          100,
+          40
+        ],
+        [
+          70,
+          70
+        ],
+        [
+          40,
+          100
+        ]
+      ],
+      "analysis": [
+        "Score all legal openings with the same sampled opponent hands and boneyard orders at each score pair. Compare [6,4] with [6,6] in particular.",
+        "[6,4] scores 10. Holding [6,1] prevents the opponent from scoring on the immediate reply. A [4,4] reply leaves a 20-point play with [6,6]. Check [4,1] and [4,3] as favorable replies and [6,5] and [6,2] as potentially awkward replies."
+      ]
+    }
+  ]
+}

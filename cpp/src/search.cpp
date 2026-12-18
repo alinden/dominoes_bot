@@ -369,7 +369,7 @@ struct TaskScore {
 };
 
 std::vector<TaskScore> run_root_tasks(
-    const std::vector<Action>& actions, Seat perspective, int depth, std::span<const Outcomes* const> hands,
+    std::span<const Action> actions, Seat perspective, int depth, std::span<const Outcomes* const> hands,
     const SearchPass& pass, std::size_t workers) {
     // Interleave moves across hand groups and let each idle worker claim the next task.
     std::vector<TaskScore> results(actions.size() * hands.size());
@@ -431,7 +431,7 @@ std::vector<TaskScore> run_root_tasks(
 
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
 std::vector<ScoredAction> score_root_parallel(
-    const std::vector<Action>& actions, Seat perspective, int depth, const HandOutcomes& groups,
+    std::span<const Action> actions, Seat perspective, int depth, const HandOutcomes& groups,
     double total_weight, SearchPass& pass, std::size_t workers) {
     std::vector<const Outcomes*> hands;
     std::vector<double> weights;
@@ -460,8 +460,9 @@ std::vector<ScoredAction> score_root_parallel(
 
 std::vector<ScoredAction> score_root(const Game& position, Seat perspective, int depth,
                                     const HandOutcomes& groups, double total_weight, SearchPass& pass,
-                                    std::size_t workers = 1) {
-    const auto actions = position.legal_actions();
+                                    std::size_t workers = 1, std::span<const Action> root_actions = {}) {
+    const auto legal = root_actions.empty() ? position.legal_actions() : std::vector<Action>{};
+    const auto actions = root_actions.empty() ? std::span<const Action>(legal) : root_actions;
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
     if (workers > 1 && actions.size() * groups.size() > 1) {
         return score_root_parallel(actions, perspective, depth, groups, total_weight, pass, workers);
@@ -543,19 +544,45 @@ std::vector<ScoredAction> score_sampled_actions(
 TimedSearchResult search_until(
     const Game& position, Seat perspective, int max_depth, std::span<const SearchSample> samples,
     std::chrono::steady_clock::time_point deadline, std::size_t workers, const SettlementSearchOptions& options,
-    const std::function<void(const TimedSearchResult&)>& completed) {
+    const std::function<void(const TimedSearchResult&)>& completed, std::span<const Action> root_actions, std::optional<RootPruningCheckpoint> root_pruning) {
     if (workers == 0) throw std::invalid_argument("worker count must be positive");
+    if (!root_actions.empty()) {
+        const auto legal = position.legal_actions();
+        for (const auto& action : root_actions) {
+            const auto* move = std::get_if<Move>(&action);
+            const bool found = move && std::ranges::any_of(legal, [&](const Action& candidate) {
+                const auto* legal_move = std::get_if<Move>(&candidate);
+                return legal_move && *legal_move == *move;
+            });
+            if (!found) throw std::invalid_argument("illegal root move");
+        }
+    }
     const auto [groups, total_weight] = prepare_samples(position, perspective, max_depth, samples);
     TimedSearchResult last;
+    std::vector<Action> survivors;
     try {
         for (int depth = 1; ; depth += std::min(2, max_depth - depth)) {
             auto pass = configured_pass(deadline, options, depth >= settlement_depth(position));
             pass.check_deadline();
-            auto scores = score_root(position, perspective, depth, groups, total_weight, pass, workers);
+            auto scores = score_root(position, perspective, depth, groups, total_weight, pass, workers, root_actions);
             pass.check_deadline();
             last = {std::move(scores), depth, !pass.reached_cutoff, false};
             if (last.reached_round_end || depth == max_depth) {
                 return last;
+            }
+            if (root_pruning && depth == root_pruning->depth &&
+                last.scores.size() > root_pruning->minimum_moves) {
+                auto ranked = last.scores;
+                std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
+                    return a.score > b.score;
+                });
+                for (std::size_t i = 0; i < ranked.size(); ++i) {
+                    if (i < root_pruning->minimum_moves ||
+                        ranked.front().score - ranked[i].score <= root_pruning->score_gap) {
+                        survivors.push_back(ranked[i].action);
+                    }
+                }
+                if (survivors.size() < last.scores.size()) root_actions = survivors;
             }
             if (completed) completed(last);
         }
@@ -627,6 +654,52 @@ std::vector<TimedSearchResult> search_hands_at_depth(
     } catch (const SearchExpired&) {
         return {};
     }
+}
+
+RootBoundsResult benchmark_root_bounds(
+    const Game& position, Seat perspective, int depth, std::span<const SearchSample> worlds,
+    std::span<const Action> ordered_actions, std::chrono::steady_clock::time_point deadline,
+    const SettlementSearchOptions& options, bool prune) {
+    const auto pass = configured_pass(deadline, options, depth >= settlement_depth(position));
+    RootBoundsResult result;
+    try {
+        std::vector<Outcomes> prepared;
+        prepared.reserve(worlds.size());
+        double total_weight = 0;
+        for (const auto& world : worlds) {
+            pass.check_deadline();
+            auto [groups, weight] = prepare_samples(position, perspective, depth, {&world, 1});
+            prepared.push_back(std::move(groups.begin()->second));
+            total_weight += weight;
+        }
+        double incumbent = -std::numeric_limits<double>::infinity();
+        for (const auto& action : ordered_actions) {
+            double sum = 0, seen = 0;
+            std::size_t evaluated = 0;
+            for (; evaluated < worlds.size(); ++evaluated) {
+                pass.check_deadline();
+                const auto weight = worlds[evaluated].weight;
+                if (prune && sum + std::max(0.0, total_weight - seen) <
+                             incumbent - 1e-10 * total_weight) {
+                    ++result.pruned_moves;
+                    break;
+                }
+                auto task = pass;
+                const auto score = score_action(prepared[evaluated], action, perspective, depth - 1, task);
+                sum += weight * score;
+                seen += weight;
+                ++result.evaluations;
+            }
+            if (evaluated == worlds.size()) {
+                incumbent = std::max(incumbent, sum);
+                result.scores.push_back({action, sum / total_weight});
+            }
+        }
+        pass.check_deadline();
+    } catch (const SearchExpired&) {
+        result.timed_out = true;
+    }
+    return result;
 }
 
 }  // namespace dominoes

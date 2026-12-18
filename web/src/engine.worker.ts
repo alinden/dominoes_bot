@@ -1,4 +1,4 @@
-import type { GameEnding, GameOverview, GameState, OpeningAnalysis, Reply, Request, ReviewState } from './protocol';
+import type { GameEnding, GameOverview, GameState, OpeningAnalysis, Reply, Request, ReviewState, Settings } from './protocol';
 
 interface Engine {
   cwrap(name: string, result: string | null, args: string[]): (...values: (number | string)[]) => unknown;
@@ -11,11 +11,14 @@ let engine: Engine | undefined;
 let loadedEnding: GameEnding | undefined;
 let debug = false;
 
-async function loadModels(engine: Engine, engineUrl: string, ending: GameEnding) {
-  const assetRoot = ending === 'immediate' ? new URL('immediate/', engineUrl) : engineUrl;
-  const weights = await Promise.all(['opening.weights', 'specialist.weights', 'late.weights', 'win-probability.txt'].map(async (name) => {
-    const response = await fetch(new URL(name, assetRoot));
-    if (!response.ok) throw new Error(`Could not load ${name}.`);
+const opponentIds = { fast: 1, jellyfish: 2 } as const;
+let loadedRankerEnding: GameEnding | undefined;
+let jellyfishLoaded = false;
+
+async function withModelData(engine: Engine, urls: URL[], load: (pointers: number[]) => unknown) {
+  const weights = await Promise.all(urls.map(async (url) => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Could not load ${url.pathname.split('/').at(-1)}.`);
     return new Uint8Array(await response.arrayBuffer());
   }));
   const pointers: number[] = [];
@@ -27,15 +30,33 @@ async function loadModels(engine: Engine, engineUrl: string, ending: GameEnding)
       engine.HEAPU8.set(bytes, pointer);
       engine.HEAPU8[pointer + bytes.length] = 0;
     }
-    if (!engine.cwrap('load_neural_models', 'number', Array(5).fill('number'))(
-      ...pointers, Number(ending === 'immediate'),
-    )) {
-      throw new Error('The neural weights or win-probability table could not be loaded.');
-    }
-    loadedEnding = ending;
+    if (!load(pointers)) throw new Error('The engine model files could not be loaded.');
   } finally {
     for (const pointer of pointers) engine._free(pointer);
   }
+}
+
+async function loadModels(engine: Engine, engineUrl: string, ending: GameEnding) {
+  const assetRoot = ending === 'immediate' ? new URL('immediate/', engineUrl) : engineUrl;
+  const urls = ['opening.weights', 'specialist.weights', 'late.weights', 'win-probability.txt']
+    .map((name) => new URL(name, assetRoot));
+  await withModelData(engine, urls, (pointers) =>
+    engine.cwrap('load_neural_models', 'number', Array(5).fill('number'))(
+      ...pointers, Number(ending === 'immediate'),
+    ));
+  loadedEnding = ending;
+}
+
+async function loadOpponent(engine: Engine, engineUrl: string, opponent: Settings['strength'], ending: GameEnding) {
+  if (opponent === 'jellyfish' ? jellyfishLoaded : loadedRankerEnding === ending) return;
+  const names = opponent === 'jellyfish'
+    ? ['jellyfish-opening.weights', 'jellyfish-later.weights'] : [ending === 'immediate' ? 'bonefish-gru.weights' : 'bonefish-finish-round-gru.weights'];
+  await withModelData(engine, names.map((name) => new URL(`../bots/${name}`, engineUrl)), (pointers) => {
+    const load = engine.cwrap('load_opponent_models', 'number', Array(3).fill('number'));
+    return opponent === 'jellyfish' ? load(...pointers, 0) : load(0, 0, pointers[0]);
+  });
+  if (opponent === 'jellyfish') jellyfishLoaded = true;
+  else loadedRankerEnding = ending;
 }
 
 self.onmessage = async ({ data }: MessageEvent<Request>) => {
@@ -56,6 +77,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         : data.type === 'analyze-position' ? data.ending
         : /^target\s+\d+\s+immediate\s/.test(data.history) ? 'immediate' : 'finish-round';
       if (loadedEnding !== ending) await loadModels(engine, engineUrl, ending);
+      await loadOpponent(engine, engineUrl, 'fast', ending);
       if (data.type === 'analyze-position') {
         const result = engine.cwrap('analyze_position', 'string',
           ['number', 'number', 'number', 'string', 'string', 'number', 'number', 'number'])(
@@ -100,9 +122,11 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         return;
       }
       const { settings, seed } = data;
+      const opponent = ending === 'finish-round' ? 'fast' : settings.strength;
+      if (opponent === 'jellyfish') await loadOpponent(engine, engineUrl, opponent, ending);
       debug = data.debug;
       engine.cwrap('start_game', null, ['number', 'number', 'number', 'number'])(
-        seed, Number(settings.strength === 'fast'), Number(debug), settings.target,
+        seed, opponentIds[opponent], Number(debug), settings.target,
       );
     } else {
       if (!engine) throw new Error('Start a game first.');

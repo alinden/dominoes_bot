@@ -4,7 +4,7 @@ export type GameEnding = 'finish-round' | 'immediate';
 export interface Settings {
   target: TargetScore;
   ending: GameEnding;
-  strength: 'fast' | 'full';
+  strength: 'fast' | 'jellyfish';
   bestOf: number;
 }
 
