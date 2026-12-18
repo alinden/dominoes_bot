@@ -1,5 +1,5 @@
-const release = "02eaf0c052d24dfe";
-const files = ["assets/engine.worker-ByM6YnLE.js","assets/index-TFoIQ6s7.css","assets/index-gFdRL-g1.js","bonefish-192.png","bonefish-512.png","bonefish-icon.svg","bonefish.jpg","bots/bonefish-finish-round-gru.weights","bots/bonefish-gru.weights","bots/jellyfish-later.weights","bots/jellyfish-opening.weights","engine/dominoes.mjs","engine/dominoes.wasm","engine/immediate/late.weights","engine/immediate/opening.weights","engine/immediate/specialist.weights","engine/immediate/win-probability.txt","engine/late.weights","engine/opening.weights","engine/specialist.weights","engine/win-probability.txt","index.html","manifest.webmanifest"];
+const release = "736ebdfcfbddb907";
+const files = ["assets/engine.worker-ByM6YnLE.js","assets/index-TFoIQ6s7.css","assets/index-tPdBt4KJ.js","bonefish-192.png","bonefish-512.png","bonefish-icon.svg","bonefish.jpg","bots/bonefish-finish-round-gru.weights","bots/bonefish-gru.weights","bots/jellyfish-later.weights","bots/jellyfish-opening.weights","engine/dominoes.mjs","engine/dominoes.wasm","engine/immediate/late.weights","engine/immediate/opening.weights","engine/immediate/specialist.weights","engine/immediate/win-probability.txt","engine/late.weights","engine/opening.weights","engine/specialist.weights","engine/win-probability.txt","index.html","manifest.webmanifest"];
 const cachePrefix = `bonefish:${self.registration.scope}:`;
 const cacheName = cachePrefix + release;
 const scope = new URL(self.registration.scope);
@@ -10,6 +10,10 @@ self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(cacheName).then((cache) => cache.addAll(
     [...assets].map((url) => new Request(url, { cache: 'reload' })),
   )));
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data === 'activate-update') event.waitUntil(self.skipWaiting());
 });
 
 self.addEventListener('activate', (event) => {
