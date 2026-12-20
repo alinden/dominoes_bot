@@ -22,6 +22,21 @@ int pip_total(const Player& player) {
                            [](int total, Domino tile) { return total + tile.pip_total(); });
 }
 
+std::optional<int> equivalent_end_pip(const Board& board, BoardShape shape, Direction direction) {
+    if (shape != BoardShape::cross && shape != BoardShape::tee) return std::nullopt;
+    const auto& arm = board.chain(direction);
+    if (shape == BoardShape::tee &&
+        (direction == Direction::up || direction == Direction::down ||
+         board.spinner()->exposed_pip() != 0)) return std::nullopt;
+    if (arm.empty()) {
+        // Opening a bare zero spinner arm only adds interchangeable zero ends.
+        if (board.spinner()->exposed_pip() == 0) return 0;
+    } else if (!arm.front().tile().is_double() || arm.front().score() == 0) {
+        return arm.front().exposed_pip();
+    }
+    return std::nullopt;
+}
+
 std::array<bool, directions.size()> canonical_directions(const Board& board) {
     std::array<bool, directions.size()> keep{};
     bool seen_empty_arm = false;
@@ -34,15 +49,13 @@ std::array<bool, directions.size()> canonical_directions(const Board& board) {
             const auto& snake = board.chain(Direction::left);
             canonical = direction == Direction::left ||
                         snake.front().exposed_pip() != snake.back().reversed().exposed_pip();
+        } else if (shape == BoardShape::tee && (direction == Direction::up || direction == Direction::down)) {
+            canonical = false;
+        } else if (const auto pip = equivalent_end_pip(board, shape, direction)) {
+            canonical = !seen_pips.test(*pip);
+            seen_pips.set(*pip);
         } else if (arm.empty()) {
             canonical = !std::exchange(seen_empty_arm, true);
-        } else if (shape == BoardShape::cross) {
-            const auto& end = arm.front();
-            if (!end.tile().is_double() || end.score() == 0) {
-                const auto pip = static_cast<std::size_t>(end.exposed_pip());
-                canonical = !seen_pips.test(pip);
-                seen_pips.set(pip);
-            }
         }
         keep[static_cast<std::size_t>(direction)] = canonical;
     }
@@ -182,15 +195,14 @@ Move Game::canonical_move(Move move) const {
         return {move.tile, Direction::left};
     }
     const auto& original = board_.chain(move.direction);
+    const auto pip = equivalent_end_pip(board_, shape, move.direction);
     for (std::size_t i = 0; i < directions.size(); ++i) {
         if (!keep[i]) continue;
         const auto& arm = board_.chain(directions[i]);
         if (original.empty() && arm.empty()) {
             return {move.tile, directions[i]};
         }
-        if (shape == BoardShape::cross && !original.empty() && !arm.empty() &&
-            (!arm.front().tile().is_double() || arm.front().score() == 0) &&
-            original.front().exposed_pip() == arm.front().exposed_pip()) {
+        if (pip && pip == equivalent_end_pip(board_, shape, directions[i])) {
             return {move.tile, directions[i]};
         }
     }
