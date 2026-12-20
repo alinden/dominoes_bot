@@ -163,7 +163,8 @@ npm --prefix web run dev
 ```
 
 The browser offers two opponents. Bonefish uses learned hand inference and
-searches with a nominal breadth of 64 sampled worlds. Jellyfish ranks legal
+searches with a nominal breadth of 256 sampled worlds and exact root pruning
+under Standard rules. Finish Round uses breadth 64. Jellyfish ranks legal
 moves from public information and its own hand through seven tiles placed,
 then switches to search. Jellyfish is available under Standard rules.
 The opponent model weights ship with the website source.

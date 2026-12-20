@@ -8,12 +8,18 @@ namespace dominoes {
 
 enum class Strength { full = 0, fast = 1 };
 
+struct MoveSearchSettings {
+    std::size_t breadth = 64;
+    bool exact_root_bounds = false;
+};
+
 class ComputerPlayer {
 public:
     ComputerPlayer(const Game& game, std::mt19937& random, unsigned seed, Strength strength,
                    const NeuralSearch& model, const WinProbability& probabilities,
                    std::ostream* log = nullptr, std::size_t workers = 1, Seat seat = Seat::second,
-                   std::optional<std::chrono::milliseconds> non_opening_budget = std::nullopt);
+                   std::optional<std::chrono::milliseconds> non_opening_budget = std::nullopt,
+                   MoveSearchSettings move_search = {});
 
     void start_round();
     bool needs_position_before(const Action& action) const;
@@ -63,6 +69,7 @@ private:
     std::array<OrderingPhase, 3> phases;
     std::ostream* log;
     std::size_t workers;
+    MoveSearchSettings move_search;
     std::optional<HandCandidates> candidates;
     std::optional<Game> before;
     std::optional<TurnResult> pending;

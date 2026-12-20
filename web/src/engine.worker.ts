@@ -123,7 +123,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
       }
       const { settings, seed } = data;
       const opponent = ending === 'finish-round' ? 'fast' : settings.strength;
-      if (opponent === 'jellyfish') await loadOpponent(engine, engineUrl, opponent, ending);
+      if (ending === 'immediate') await loadOpponent(engine, engineUrl, 'jellyfish', ending);
       debug = data.debug;
       engine.cwrap('start_game', null, ['number', 'number', 'number', 'number'])(
         seed, opponentIds[opponent], Number(debug), settings.target,
