@@ -98,6 +98,54 @@ void check_opening_and_draws() {
           "a legal noncanonical direction can still be played");
 }
 
+void check_zero_spinner_equivalence() {
+    auto tiles = Domino::all();
+    const std::array first{Domino(0, 0), Domino(3, 2), Domino(4, 0)};
+    const std::array second{Domino(3, 0), Domino(2, 0), Domino(6, 0)};
+    for (std::size_t i = 0; i < first.size(); ++i) {
+        std::iter_swap(tiles.begin() + i, std::ranges::find(tiles, first[i]));
+        std::iter_swap(tiles.begin() + 7 + i, std::ranges::find(tiles, second[i]));
+    }
+    Game game(0, 0, Seat::first);
+    check(game.deal(tiles), "deal the zero-spinner example");
+    for (auto tile : {Domino(0, 0), Domino(3, 0), Domino(3, 2), Domino(2, 0)}) {
+        check(game.apply(Move{tile, Direction::left}).has_value(), "build one arm ending in zero");
+    }
+    const Move take_bare_side{{4, 0}, Direction::right};
+    const Move extend_arm{{4, 0}, Direction::left};
+    check(game.canonical_move(take_bare_side) == extend_arm,
+          "opening the zero spinner's second main arm adds only equivalent zero ends");
+    Game tee = game;
+    check(tee.apply(extend_arm).has_value(), "extend the original arm");
+    check(game.apply(take_bare_side).has_value(), "open the spinner's second main arm");
+    check(tee.board().shape() == BoardShape::tee && game.board().shape() == BoardShape::cross,
+          "the equivalent plays produce different physical layouts");
+
+    const Move representative{{6, 0}, Direction::left};
+    const auto physical = game.legal_moves();
+    const auto actions = game.legal_actions();
+    const auto includes = [&](Move move) {
+        return std::ranges::any_of(actions, [&](const Action& action) {
+            const auto* placement = std::get_if<Move>(&action);
+            return placement && *placement == move;
+        });
+    };
+    check(includes(representative), "search keeps a representative for the zero ends");
+    for (auto direction : {Direction::left, Direction::up, Direction::down}) {
+        const Move move{{6, 0}, direction};
+        check(std::ranges::find(physical, move) != physical.end() &&
+                  game.canonical_move(move) == representative &&
+                  (move == representative || !includes(move)),
+              "occupied and bare zero ends share one search action");
+        Game copy = game;
+        check(copy.apply(move).has_value() && copy.board().score() == 10,
+              "all physical placements remain legal and have the same board score");
+    }
+    check(tee.apply(Move{{6, 0}, Direction::right}).has_value() && tee.board().score() == 10 &&
+              tee.board().shape() == BoardShape::cross,
+          "the same zero reply opens the spinner in the tee layout and scores equally");
+}
+
 void check_250_target() {
     auto tiles = Domino::all();
     std::swap(tiles[7], tiles[20]);
@@ -208,6 +256,7 @@ void check_complete_matches(int target) {
 int main() {
     try {
         check_opening_and_draws();
+        check_zero_spinner_equivalence();
         check_immediate_finish();
         check_250_target();
         check_250_calibration();
