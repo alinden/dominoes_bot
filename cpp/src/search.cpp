@@ -460,24 +460,36 @@ std::vector<ScoredAction> score_root_parallel(
 
 std::vector<ScoredAction> score_root(const Game& position, Seat perspective, int depth,
                                     const HandOutcomes& groups, double total_weight, SearchPass& pass,
-                                    std::size_t workers = 1, std::span<const Action> root_actions = {}) {
+                                    std::size_t workers = 1, std::span<const Action> root_actions = {},
+                                    bool exact_bounds = false) {
     const auto legal = root_actions.empty() ? position.legal_actions() : std::vector<Action>{};
     const auto actions = root_actions.empty() ? std::span<const Action>(legal) : root_actions;
 #if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
-    if (workers > 1 && actions.size() * groups.size() > 1) {
+    if (!exact_bounds && workers > 1 && actions.size() * groups.size() > 1) {
         return score_root_parallel(actions, perspective, depth, groups, total_weight, pass, workers);
     }
 #else
     (void)workers;
 #endif
     std::vector<ScoredAction> scores;
+    double incumbent = -std::numeric_limits<double>::infinity();
     for (const auto& action : actions) {
         double score = 0.0;
+        double visited = 0.0;
+        bool cut = false;
         for (const auto& [hand, outcomes] : groups) {
-            score += (weight_of(outcomes) / total_weight) *
-                     score_action(outcomes, action, perspective, depth - 1, pass);
+            if (exact_bounds && score + std::max(0.0, 1.0 - visited) < incumbent - 1e-10) {
+                cut = true;
+                break;
+            }
+            const auto weight = weight_of(outcomes) / total_weight;
+            score += weight * score_action(outcomes, action, perspective, depth - 1, pass);
+            if (exact_bounds) visited += weight;
         }
-        scores.push_back({action, score});
+        if (!cut) {
+            incumbent = std::max(incumbent, score);
+            scores.push_back({action, score});
+        }
     }
     return scores;
 }
@@ -564,7 +576,8 @@ TimedSearchResult search_until(
         for (int depth = 1; ; depth += std::min(2, max_depth - depth)) {
             auto pass = configured_pass(deadline, options, depth >= settlement_depth(position));
             pass.check_deadline();
-            auto scores = score_root(position, perspective, depth, groups, total_weight, pass, workers, root_actions);
+            auto scores = score_root(position, perspective, depth, groups, total_weight, pass, workers,
+                                     root_actions, options.exact_root_bounds);
             pass.check_deadline();
             last = {std::move(scores), depth, !pass.reached_cutoff, false};
             if (last.reached_round_end || depth == max_depth) {

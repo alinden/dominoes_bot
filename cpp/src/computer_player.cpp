@@ -11,10 +11,12 @@ namespace dominoes {
 ComputerPlayer::ComputerPlayer(const Game& game, std::mt19937& random, unsigned seed, Strength strength,
                                const NeuralSearch& model, const WinProbability& probabilities,
                                std::ostream* log, std::size_t workers, Seat seat,
-                               std::optional<std::chrono::milliseconds> non_opening_budget)
+                               std::optional<std::chrono::milliseconds> non_opening_budget,
+                               MoveSearchSettings move_search)
     : human(seat == Seat::first ? Seat::second : Seat::first), robot(seat),
       game(game), random(random), inference_random(seed ^ 0x9e3779b9U), strength(strength),
-      non_opening_budget(non_opening_budget), model(model), probabilities(probabilities), phases(model.phases()), log(log), workers(workers) {}
+      non_opening_budget(non_opening_budget), model(model), probabilities(probabilities), phases(model.phases()), log(log), workers(workers),
+      move_search(move_search) {}
 
 SettlementSearchOptions ComputerPlayer::search_options() const {
     auto options = model.options(phases);
@@ -84,8 +86,8 @@ void ComputerPlayer::prepare_learned_samples(
         return;
     }
     auto samples = full_distribution
-        ? candidates->sample_reweighted(game, 64, random, reweight)
-        : candidates->sample_for_search(game, 64, random, false);
+        ? candidates->sample_reweighted(game, move_search.breadth, random, reweight)
+        : candidates->sample_for_search(game, move_search.breadth, random, false);
     if (samples.worlds.empty()) return;
     if (!full_distribution) reweight(samples.worlds);
     prepared_samples = std::move(samples);
@@ -131,7 +133,7 @@ bool ComputerPlayer::needs_sampled_inference() const {
 }
 
 DecisionSamples ComputerPlayer::sample_move_hands() {
-    return candidates->sample_for_search(game, 64, random);
+    return candidates->sample_for_search(game, move_search.breadth, random);
 }
 
 std::vector<std::pair<TileMask, double>> ComputerPlayer::hand_weights() const {
@@ -201,7 +203,8 @@ Action ComputerPlayer::choose(std::span<const Action> root_actions,
         const auto sample_seed = random;
         auto samples = prepared_samples ? std::move(*prepared_samples) : sample_move_hands();
         if (!samples.worlds.empty()) {
-            const auto options = search_options();
+            auto options = search_options();
+            options.exact_root_bounds = move_search.exact_root_bounds;
             auto search = search_until(game, robot, settlement_depth(game), samples.worlds, deadline, workers, options, {}, root_actions, root_pruning);
             if (strength == Strength::full && !prepared_samples && root_actions.empty() && !root_pruning) {
                 // Refine the hidden-world average after the initial worlds settle.

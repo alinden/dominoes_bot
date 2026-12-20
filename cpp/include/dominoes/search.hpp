@@ -61,6 +61,7 @@ struct SettlementSearchOptions {
     std::size_t leaf_tiles = 0;
     MoveOrder leaf_value{};
     RoundValue round_value{};
+    bool exact_root_bounds = false;
 };
 
 int settlement_depth(const Game& position);

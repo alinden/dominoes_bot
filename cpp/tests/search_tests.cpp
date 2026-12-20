@@ -94,6 +94,17 @@ void check_sampled_hands(const Game& game) {
                      "bounded move ordering must preserve weighted move values");
     }
 
+    auto exact_bounds = ordered;
+    exact_bounds.exact_root_bounds = true;
+    const auto pruned = search_until(game, Seat::second, 6, samples, deadline, 1, exact_bounds);
+    const auto best = std::ranges::max_element(plain.scores, {}, &ScoredAction::score);
+    const auto pruned_best = std::ranges::max_element(pruned.scores, {}, &ScoredAction::score);
+    if (pruned.timed_out || pruned.depth != plain.depth || pruned_best == pruned.scores.end() ||
+        std::get<Move>(pruned_best->action) != std::get<Move>(best->action)) {
+        throw std::runtime_error("exact root pruning must preserve the best move at the same depth");
+    }
+    expect_score(pruned_best->score, best->score, "exact root pruning must preserve the best score");
+
     auto invalid = second;
     invalid.opponent_hand.front() = {6, 6};
     try {
