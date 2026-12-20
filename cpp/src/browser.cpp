@@ -113,18 +113,34 @@ struct Session {
         return opponent == Opponent::jellyfish ? "Jellyfish" : "Bonefish";
     }
 
+    static MoveSearchSettings move_search_settings(Opponent opponent, MatchEnd ending) {
+        if (opponent == Opponent::bonefish && ending == MatchEnd::immediate) return {256, true};
+        return {};
+    }
+
     Action choose() {
-        if (!uses_public_scorer()) return bot.choose();
+        const auto tiles = game.board().size();
+        const bool uses_scorer = uses_public_scorer();
+        const bool order_for_search = move_search_settings(opponent, game.match_end()).exact_root_bounds &&
+            tiles <= public_models::jellyfish_last_scored_board_size;
+        if (!uses_scorer && !order_for_search) return bot.choose();
         const auto legal = game.legal_actions();
         if (legal.size() == 1) return legal.front();
-        const auto& scorer = game.board().size() == 0 ? jellyfish_opening.value() : jellyfish_later.value();
-        return std::ranges::max(scorer.scores(game, robot, history, legal), {}, &ScoredAction::score).action;
+        const auto& scorer = tiles == 0 ? jellyfish_opening.value() : jellyfish_later.value();
+        auto scores = scorer.scores(game, robot, history, legal);
+        if (uses_scorer) return std::ranges::max(scores, {}, &ScoredAction::score).action;
+        std::ranges::stable_sort(scores, std::ranges::greater{}, &ScoredAction::score);
+        std::vector<Action> ordered;
+        ordered.reserve(scores.size());
+        for (const auto& scored : scores) ordered.push_back(scored.action);
+        return bot.choose(ordered);
     }
 
     Session(unsigned seed, Opponent opponent, bool debug, int target, MatchEnd ending)
         : game(0, 0, std::nullopt, target, ending), random(seed), debug(debug),
           bot(game, random, seed, Strength::fast, neural_models.value(), win_probability.value(),
-              debug ? &decision_log : nullptr), opponent(opponent) {
+              debug ? &decision_log : nullptr, 1, robot, std::nullopt, move_search_settings(opponent, ending)),
+          opponent(opponent) {
         if (debug) decision_log << "Game seed " << seed << '\n';
     }
 
