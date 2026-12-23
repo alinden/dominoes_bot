@@ -198,29 +198,39 @@ private:
     void load(std::istream& input) {
         std::string version;
         require(static_cast<bool>(input >> version), "missing public scorer");
-        two_layers = version == "public-move-mlp2x64-v1";
-        require(two_layers || version == "public-move-mlp32-v1", "invalid public scorer");
-        width = two_layers ? 64 : 32;
-        hidden_weights = tensor(input, "0.weight", width * inputs);
+        has_gru = version == "public-move-mlp3x256-gru-v1";
+        layers = has_gru || version == "public-move-mlp3x256-v1" || version == "public-move-mlp3x128-v1" ? 3 :
+            version == "public-move-mlp2x64-v1" ? 2 : 1;
+        require(layers > 1 || version == "public-move-mlp32-v1", "invalid public scorer");
+        width = layers == 3 ? (version == "public-move-mlp3x128-v1" ? 128 : 256) : layers == 2 ? 64 : 32;
+        hidden_weights = tensor(input, "0.weight", width * (inputs + (has_gru ? scorer_size : 0)));
         hidden_bias = tensor(input, "0.bias", width);
-        if (two_layers) {
-            second_weights = tensor(input, "2.weight", width * width);
-            second_bias = tensor(input, "2.bias", width);
+        for (std::size_t layer = 1; layer < layers; ++layer) {
+            const auto name = std::to_string(2 * layer);
+            extra_weights.push_back(tensor(input, name + ".weight", width * width));
+            extra_bias.push_back(tensor(input, name + ".bias", width));
         }
-        output_weights = tensor(input, two_layers ? "4.weight" : "2.weight", width);
-        output_bias = tensor(input, two_layers ? "4.bias" : "2.bias", 1).front();
+        const auto output_name = std::to_string(2 * layers);
+        output_weights = tensor(input, output_name + ".weight", width);
+        output_bias = tensor(input, output_name + ".bias", 1).front();
         require(!(input >> version), "unexpected trailing public scorer data");
     }
 
 public:
     std::vector<ScoredAction> scores(const Game& game, Seat seat, std::span<const Event> history,
-                                     std::span<const Action> actions) const {
-        std::array<float, inputs> input{};
+                                     std::span<const Action> actions, const HandRanker* ranker = nullptr) const {
+        std::array<float, inputs + scorer_size> input{};
+        auto scorer_input = std::span(input).first(inputs + (has_gru ? scorer_size : 0));
         const auto context = features(game, seat);
         std::ranges::copy(context, input.begin());
         for (std::size_t i = 0; i < std::min<std::size_t>(8, history.size()); ++i) {
             std::ranges::copy(std::span(history[history.size() - i - 1]).subspan(context_size),
                               input.begin() + context_size + 40 * i);
+        }
+        if (has_gru) {
+            require(ranker != nullptr, "GRU public scorer requires a hand ranker");
+            const auto encoded = ranker->encode(context, history);
+            std::ranges::copy(encoded, input.begin() + inputs);
         }
         std::vector<ScoredAction> result;
         for (const auto& action : actions) {
@@ -229,15 +239,16 @@ public:
             const auto direction_index = context_size + 348 + static_cast<int>(move.direction);
             input[tile_index] = input[direction_index] = 1;
             const int points = game.board().place(move.tile, move.direction)->score();
-            input.back() = points % 5 == 0 ? points / 30.0f : 0;
-            std::array<float, 64> hidden{};
+            input[inputs - 1] = points % 5 == 0 ? points / 30.0f : 0;
+            std::array<float, 256> hidden{};
             for (std::size_t i = 0; i < width; ++i) {
-                hidden[i] = std::max(0.0f, linear(hidden_weights, i, input, hidden_bias[i]));
+                hidden[i] = std::max(0.0f, linear(hidden_weights, i, scorer_input, hidden_bias[i]));
             }
-            if (two_layers) {
-                std::array<float, 64> next{};
+            for (std::size_t layer = 0; layer < extra_weights.size(); ++layer) {
+                std::array<float, 256> next{};
                 for (std::size_t i = 0; i < width; ++i) {
-                    next[i] = std::max(0.0f, linear(second_weights, i, std::span(hidden).first(width), second_bias[i]));
+                    next[i] = std::max(0.0f, linear(extra_weights[layer], i, std::span(hidden).first(width),
+                                                    extra_bias[layer][i]));
                 }
                 hidden = next;
             }
@@ -249,9 +260,11 @@ public:
 
 private:
     static constexpr std::size_t inputs = context_size + 320 + 32 + 1;
-    std::vector<float> hidden_weights, hidden_bias, second_weights, second_bias, output_weights;
+    std::vector<float> hidden_weights, hidden_bias, output_weights;
+    std::vector<std::vector<float>> extra_weights, extra_bias;
     std::size_t width;
-    bool two_layers;
+    std::size_t layers;
+    bool has_gru;
     float output_bias;
 };
 

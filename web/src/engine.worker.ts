@@ -50,10 +50,10 @@ async function loadModels(engine: Engine, engineUrl: string, ending: GameEnding)
 async function loadOpponent(engine: Engine, engineUrl: string, opponent: Settings['strength'], ending: GameEnding) {
   if (opponent === 'jellyfish' ? jellyfishLoaded : loadedRankerEnding === ending) return;
   const names = opponent === 'jellyfish'
-    ? ['jellyfish-opening.weights', 'jellyfish-later.weights'] : [ending === 'immediate' ? 'bonefish-gru.weights' : 'bonefish-finish-round-gru.weights'];
+    ? ['jellyfish-opening.weights', 'jellyfish-one.weights', 'jellyfish-later.weights'] : [ending === 'immediate' ? 'bonefish-gru.weights' : 'bonefish-finish-round-gru.weights'];
   await withModelData(engine, names.map((name) => new URL(`../bots/${name}`, engineUrl)), (pointers) => {
-    const load = engine.cwrap('load_opponent_models', 'number', Array(3).fill('number'));
-    return opponent === 'jellyfish' ? load(...pointers, 0) : load(0, 0, pointers[0]);
+    const load = engine.cwrap('load_opponent_models', 'number', Array(4).fill('number'));
+    return opponent === 'jellyfish' ? load(...pointers, 0) : load(0, 0, 0, pointers[0]);
   });
   if (opponent === 'jellyfish') jellyfishLoaded = true;
   else loadedRankerEnding = ending;
