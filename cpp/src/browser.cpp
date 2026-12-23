@@ -28,7 +28,7 @@ std::optional<WinProbability> win_probability;
 MatchEnd model_ending = MatchEnd::finish_round;
 enum class Opponent { bonefish = 1, jellyfish };
 std::optional<public_models::HandRanker> hand_ranker;
-std::optional<public_models::PublicMoveScorer> jellyfish_opening, jellyfish_later;
+std::optional<public_models::PublicMoveScorer> jellyfish_opening, jellyfish_one, jellyfish_later;
 
 class AnalysisHistory {
 public:
@@ -126,8 +126,9 @@ struct Session {
         if (!uses_scorer && !order_for_search) return bot.choose();
         const auto legal = game.legal_actions();
         if (legal.size() == 1) return legal.front();
-        const auto& scorer = tiles == 0 ? jellyfish_opening.value() : jellyfish_later.value();
-        auto scores = scorer.scores(game, robot, history, legal);
+        const auto& scorer = tiles == 0 ? jellyfish_opening.value() :
+            tiles == 1 ? jellyfish_one.value() : jellyfish_later.value();
+        auto scores = scorer.scores(game, robot, history, legal, &hand_ranker.value());
         if (uses_scorer) return std::ranges::max(scores, {}, &ScoredAction::score).action;
         std::ranges::stable_sort(scores, std::ranges::greater{}, &ScoredAction::score);
         std::vector<Action> ordered;
@@ -422,12 +423,13 @@ EMSCRIPTEN_KEEPALIVE int load_neural_models(const char* opening_weights, const c
     }
 }
 
-EMSCRIPTEN_KEEPALIVE int load_opponent_models(const char* opening, const char* later, const char* ranker) {
+EMSCRIPTEN_KEEPALIVE int load_opponent_models(const char* opening, const char* one, const char* later, const char* ranker) {
     try {
-        if (opening && later) {
-            std::istringstream first(opening), rest(later);
-            public_models::PublicMoveScorer first_model(first), rest_model(rest);
+        if (opening && one && later) {
+            std::istringstream first(opening), single(one), rest(later);
+            public_models::PublicMoveScorer first_model(first), single_model(single), rest_model(rest);
             jellyfish_opening.emplace(std::move(first_model));
+            jellyfish_one.emplace(std::move(single_model));
             jellyfish_later.emplace(std::move(rest_model));
         }
         if (ranker) {
