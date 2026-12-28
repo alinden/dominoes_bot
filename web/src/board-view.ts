@@ -43,13 +43,12 @@ function face(pips: Pips | undefined, vertical = false) {
   return element;
 }
 
-function layout(state: BoardPosition, preferredWidth: number, preferredHeight: number, narrow: boolean, review: boolean) {
+function layout(state: BoardPosition, preferredWidth: number, preferredHeight: number, narrow: boolean, padding: number) {
   const chains = state.chains.map((chain) => [...chain].reverse());
   const anchor = pipsById[state.spinner] ?? chains[0].shift();
   if (!anchor) return;
   const spinner = state.spinner >= 0;
   const center: Tile = { x: 0, y: 0, width: spinner ? 1 : 2, height: spinner ? 2 : 1, pips: anchor };
-  const padding = review ? 4.2 : narrow ? 1.5 : 2;
   const armOrder = chains.map((_, arm) => arm);
   // Route the longest chain last on narrow screens, when the space it must avoid is known.
   if (narrow) armOrder.sort((a, b) => chains[a].length - chains[b].length);
@@ -215,8 +214,10 @@ function createTable(viewport: HTMLElement, state: BoardPosition, review: boolea
     * parseFloat(getComputedStyle(document.documentElement).fontSize);
   const narrow = matchMedia('(max-width: 36rem)').matches;
   const heightBudget = narrow ? .78 : .52;
+  // Keep enough space for the part of a placement target beyond the end tile.
+  const padding = growVertically ? placementTargetSize + .25 : review ? 4.2 : narrow ? 1.5 : 2;
   const arrangement = layout(state, (viewport.clientWidth - 2) / tileUnit,
-    Math.max(startingSize, window.innerHeight * (growVertically ? 1 : heightBudget) / tileUnit), narrow, review);
+    Math.max(startingSize, window.innerHeight * (growVertically ? 1 : heightBudget) / tileUnit), narrow, padding);
   const width = arrangement?.width ?? startingSize;
   const height = arrangement?.height ?? startingSize;
   table.style.aspectRatio = `${width} / ${height}`;
