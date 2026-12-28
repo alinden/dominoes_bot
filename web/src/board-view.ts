@@ -12,6 +12,7 @@ interface Tile {
 type End = [x: number, y: number, dx: number, dy: number];
 const axes: Vector[] = [[-1, 0], [1, 0], [0, -1], [0, 1]];
 const startingSize = 4;
+const placementTargetSize = 1.25;
 const pipsById = Array.from({ length: 7 }, (_, high) =>
   Array.from({ length: high + 1 }, (_, low): Pips => [high, low])).flat();
 const spots = [
@@ -67,11 +68,17 @@ function layout(state: BoardPosition, preferredWidth: number, preferredHeight: n
     ends: End[];
     bends: number;
     near: number;
+    endOverlaps: number;
+    endNear: number;
     cost: number;
   }
 
+  function compareRoutes(a: Route, b: Route) {
+    return a.endOverlaps - b.endOverlaps || a.cost - b.cost;
+  }
+
   function route(allowBends: boolean) {
-    let routes: Route[] = [{ tiles: [center], ends: [], bends: 0, near: 0, cost: 0 }];
+    let routes: Route[] = [{ tiles: [center], ends: [], bends: 0, near: 0, endOverlaps: 0, endNear: 0, cost: 0 }];
     for (const arm of armOrder) {
       const chain = chains[arm];
       const [ax, ay] = axes[arm];
@@ -114,10 +121,24 @@ function layout(state: BoardPosition, preferredWidth: number, preferredHeight: n
           const bends = choice.bends + Number(corner);
           const { width, height } = bounds(tiles);
           const overflow = Math.max(1, width / preferredWidth, height / preferredHeight);
-          const cost = (narrow ? 48 : 12) * overflow + 3 * near + bends / 2 + (width + height) / 12;
           const endReach = corner && !double ? 1 : reach;
-          return [{ ...choice, tiles, bends, near, cost, dx, dy, px: tile.x + dx * endReach, py: tile.y + dy * endReach }];
-        })).sort((a, b) => a.cost - b.cost).slice(0, narrow ? 96 : 48);
+          const endX = tile.x + dx * endReach;
+          const endY = tile.y + dy * endReach;
+          let { endOverlaps, endNear } = choice;
+          if (index === chain.length - 1) {
+            choice.ends.forEach((end, otherArm) => {
+              // Bare spinner arms meet at the spinner by design.
+              if (!end || !chains[otherArm].length) return;
+              const [x, y] = end;
+              const gap = Math.max(Math.abs(x - endX), Math.abs(y - endY)) - placementTargetSize;
+              if (gap < 0) endOverlaps++;
+              else if (gap < .25) endNear++;
+            });
+          }
+          const cost = (narrow ? 48 : 12) * overflow + 3 * near + 8 * endNear
+            + bends / 2 + (width + height) / 12;
+          return [{ ...choice, tiles, bends, near, endOverlaps, endNear, cost, dx, dy, px: endX, py: endY }];
+        })).sort(compareRoutes).slice(0, narrow ? 96 : 48);
       }
       routes = choices.map(({ px, py, ...choice }) => {
         const ends = [...choice.ends];
@@ -128,7 +149,9 @@ function layout(state: BoardPosition, preferredWidth: number, preferredHeight: n
     return routes[0];
   }
 
-  const best = route(true) ?? route(false);
+  const bent = route(true);
+  const straight = !bent || bent.endOverlaps > 0 ? route(false) : undefined;
+  const best = bent && straight ? (compareRoutes(bent, straight) <= 0 ? bent : straight) : bent ?? straight;
   if (best) return { tiles: best.tiles, ends: best.ends, ...bounds(best.tiles) };
 }
 
@@ -184,7 +207,7 @@ export function previewBoardMove(root: HTMLElement, action?: Action) {
   table.append(element);
 }
 
-function createTable(viewport: HTMLElement, state: BoardPosition, review: boolean) {
+function createTable(viewport: HTMLElement, state: BoardPosition, review: boolean, growVertically = false) {
   const table = document.createElement('div');
   table.className = 'tile-table';
   table.setAttribute('aria-label', 'Domino board');
@@ -193,13 +216,15 @@ function createTable(viewport: HTMLElement, state: BoardPosition, review: boolea
   const narrow = matchMedia('(max-width: 36rem)').matches;
   const heightBudget = narrow ? .78 : .52;
   const arrangement = layout(state, (viewport.clientWidth - 2) / tileUnit,
-    Math.max(startingSize, window.innerHeight * heightBudget / tileUnit), narrow, review);
+    Math.max(startingSize, window.innerHeight * (growVertically ? 1 : heightBudget) / tileUnit), narrow, review);
   const width = arrangement?.width ?? startingSize;
   const height = arrangement?.height ?? startingSize;
   table.style.aspectRatio = `${width} / ${height}`;
   const minHeightWidth = startingSize * width / height;
   const viewportHeightWidth = 100 * heightBudget * width / height;
-  table.style.width = `min(100%, calc(${width} * var(--tile-unit)), max(calc(${minHeightWidth} * var(--tile-unit)), ${viewportHeightWidth}vh))`;
+  table.style.width = growVertically
+    ? `min(100%, calc(${width} * var(--tile-unit)))`
+    : `min(100%, calc(${width} * var(--tile-unit)), max(calc(${minHeightWidth} * var(--tile-unit)), ${viewportHeightWidth}vh))`;
   if (arrangement) {
     const { tiles, left, top } = arrangement;
     for (const [index, tile] of tiles.entries()) {
@@ -219,7 +244,7 @@ export function renderBoardSnapshot(viewport: HTMLElement, state: BoardPosition)
   viewport.replaceChildren(createTable(viewport, state, true).table);
 }
 
-export function renderBoard(root: HTMLElement, state: GameState, review = false, opponent = 'Bonefish') {
+export function renderBoard(root: HTMLElement, state: GameState, review = false, opponent = 'Bonefish', growVertically = false) {
   if (!review) reviewBoards.delete(root);
   if (!root.firstChild) {
     for (const className of ['tile-hand bot-hand', 'tile-hand boneyard', 'table-viewport', 'tile-hand human-hand']) {
@@ -252,7 +277,7 @@ export function renderBoard(root: HTMLElement, state: GameState, review = false,
   const position = JSON.stringify([state.spinner, state.chains, state.lastPlayed, review]);
   if (viewport.dataset.position === position) return;
   viewport.dataset.position = position;
-  const { table, arrangement, width, height } = createTable(viewport, state, review);
+  const { table, arrangement, width, height } = createTable(viewport, state, review, growVertically);
   const ends = arrangement?.ends ?? [[0, 0]];
   ends.forEach(([x, y], direction) => {
     const target = document.createElement('button');
@@ -262,8 +287,8 @@ export function renderBoard(root: HTMLElement, state: GameState, review = false,
     target.setAttribute('aria-label', arrangement ? `Play on the ${['left', 'right', 'up', 'down'][direction]} end` : 'Start the round here');
     target.style.left = arrangement ? `${(x - arrangement.left) / arrangement.width * 100}%` : '50%';
     target.style.top = arrangement ? `${(y - arrangement.top) / arrangement.height * 100}%` : '50%';
-    target.style.width = `${125 / width}%`;
-    target.style.height = `${125 / height}%`;
+    target.style.width = `${100 * placementTargetSize / width}%`;
+    target.style.height = `${100 * placementTargetSize / height}%`;
     target.hidden = true;
     table.append(target);
   });
