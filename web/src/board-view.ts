@@ -215,7 +215,7 @@ function createTable(viewport: HTMLElement, state: BoardPosition, review: boolea
   const narrow = matchMedia('(max-width: 36rem)').matches;
   const heightBudget = narrow ? .78 : .52;
   // Keep enough space for the part of a placement target beyond the end tile.
-  const padding = growVertically ? placementTargetSize + .25 : review ? 4.2 : narrow ? 1.5 : 2;
+  const padding = review && !growVertically ? 4.2 : placementTargetSize + .25;
   const arrangement = layout(state, (viewport.clientWidth - 2) / tileUnit,
     Math.max(startingSize, window.innerHeight * (growVertically ? 1 : heightBudget) / tileUnit), narrow, padding);
   const width = arrangement?.width ?? startingSize;
