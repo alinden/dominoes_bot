@@ -57,6 +57,8 @@
             <button id="offline-update" type="button" hidden>Update app</button>
             <button id="settings-button" type="button">Settings</button>
             <button id="history-button" type="button">Game history</button>
+            <a href="#puzzles">Puzzles (beta)</a>
+            <a href="#analysis">Analysis (beta)</a>
             <button id="help-button" type="button">How to play</button>
           </nav>
         </details>
@@ -170,7 +172,9 @@
       </form>
     </dialog>
     <main id="position-analysis" aria-labelledby="position-analysis-title" hidden>
-      <a id="analysis-back" href="#play">Back to game</a>
+      <header id="analysis-header">
+        <a id="analysis-back" href="#play">Back to game</a>
+      </header>
       <h1 id="position-analysis-title" tabindex="-1">Analyze a position</h1>
       <p id="position-rules"></p>
       <form id="position-form">
@@ -204,6 +208,34 @@
           <button id="cancel-analysis" type="button" hidden>Cancel analysis</button>
         </div>
       </form>
+    </main>
+    <main id="tactics-page" hidden>
+      <header id="tactics-header" class="site-header">
+        <div class="brand">
+          <img src="%BASE_URL%bonefish-icon.svg" alt="" width="72" height="72">
+          <div>
+            <h1>Bonefish Dominoes</h1>
+            <p>Play Fives against Bonefish</p>
+          </div>
+        </div>
+      </header>
+      <div class="series-bar">
+        <p id="tactics-title" tabindex="-1">Puzzles (beta) <span id="tactics-progress"></span></p>
+        <p>Standard to 250 · Both hands visible</p>
+      </div>
+      <section class="game-panel" aria-labelledby="tactics-title">
+        <div id="tactics-board"></div>
+        <button id="tactics-pass" type="button" hidden>Pass</button>
+        <p id="tactics-feedback" role="status"></p>
+        <p id="tactics-mistake" hidden></p>
+        <section id="tactics-results" aria-label="Solution" hidden>
+          <h2>Win probability by move</h2>
+          <ol id="tactics-rankings" class="position-moves"></ol>
+          <button id="tactics-retry" type="button">Try again</button>
+          <button id="tactics-next" type="button">Next puzzle</button>
+        </section>
+        <p id="tactics-history" hidden></p>
+      </section>
     </main>
     <dialog id="history" aria-labelledby="history-title">
       <h2 id="history-title">Game history</h2>

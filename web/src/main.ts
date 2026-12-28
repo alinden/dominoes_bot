@@ -6,6 +6,7 @@ import { readGameHistory, recordGameResult, strengths } from './game-history';
 import type { Action, GameState, Reply, Request, ReviewState, Settings } from './protocol';
 import { roundEndFrame } from './protocol';
 import { createPositionAnalysis } from './position-analysis';
+import { createTactics } from './tactics';
 
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const boardView = get('board-view');
@@ -571,18 +572,26 @@ const homePage = get('home-page');
 const gamePage = get('game-page');
 const positionPage = get('position-analysis');
 const positionAnalysis = createPositionAnalysis(positionPage, engineUrl);
+const tacticsPage = get('tactics-page');
+const tactics = createTactics(tacticsPage);
 function showPage() {
   const [page, query] = location.hash.slice(1).split('?');
   const playing = page === 'play';
   const analyzing = page === 'analysis';
-  homePage.hidden = playing || analyzing;
+  const solving = page === 'puzzles' || page === 'tactics';
+  homePage.hidden = playing || analyzing || solving;
   gamePage.hidden = !playing;
   positionPage.hidden = !analyzing;
+  tacticsPage.hidden = !solving;
   menu.open = false;
-  const home = !playing && !analyzing;
-  get(home ? 'home-header' : 'game-header').append(menu);
+  const home = !playing && !analyzing && !solving;
+  get(home ? 'home-header' : solving ? 'tactics-header' : analyzing ? 'analysis-header' : 'game-header').append(menu);
   get('menu-home').hidden = home;
   if (playing && !worker) startGame();
+  if (solving) {
+    tactics.show(new URLSearchParams(query).get('puzzle'));
+    get('tactics-title').focus();
+  }
   if (home) {
     renderBoardSnapshot(get('home-board'), {
       spinner: 14,
@@ -600,9 +609,10 @@ function showPage() {
     back.href = worker ? '#play' : '#';
     back.textContent = worker ? 'Back to game' : 'Back to home';
     const params = new URLSearchParams(query);
-    const target = params.get('target');
-    positionAnalysis.configure(target === '250' ? 250 : target === '200' ? 200 : 150,
-      params.get('ending') === 'immediate' ? 'immediate' : 'finish-round');
+    const target = Number(params.get('target'));
+    const ending = params.get('ending');
+    positionAnalysis.configure(target === 150 || target === 200 || target === 250 ? target : settings.target,
+      ending === 'immediate' || ending === 'finish-round' ? ending : settings.ending);
     get('position-analysis-title').focus();
   } else {
     positionAnalysis.clearResults();
