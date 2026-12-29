@@ -65,7 +65,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
   try {
     let accepted = true;
     if (data.type === 'start' || data.type === 'analyze-position' ||
-        data.type === 'review-deep' || data.type === 'overview-scan') {
+        data.type === 'review-deep' || data.type === 'overview-scan' || data.type === 'puzzle-mistake') {
       const { engineUrl } = data;
       if (!engine) {
         const { default: createEngine } = await import(/* @vite-ignore */ engineUrl);
@@ -75,9 +75,18 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         }) as Engine;
       }
       const ending = data.type === 'start' ? data.settings.ending
+        : data.type === 'puzzle-mistake' ? 'immediate'
         : data.type === 'analyze-position' ? data.ending
         : /^target\s+\d+\s+immediate\s/.test(data.history) ? 'immediate' : 'finish-round';
       if (loadedEnding !== ending) await loadModels(engine, engineUrl, ending);
+      if (data.type === 'puzzle-mistake') {
+        const result = engine.cwrap('analyze_puzzle_mistake', 'string', ['string', 'number', 'number'])(
+          data.replay, ...data.action,
+        );
+        if (!result) throw new Error('Could not complete the continuation.');
+        send({ puzzleComparison: JSON.parse(String(result)) });
+        return;
+      }
       await loadOpponent(engine, engineUrl, 'fast', ending);
       if (data.type === 'start' && ending === 'immediate' && !latePublicLoaded) {
         await withModelData(engine, [new URL('../bots/jellyfish-late.weights', engineUrl)], ([weights]) =>

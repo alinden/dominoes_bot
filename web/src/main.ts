@@ -1,3 +1,4 @@
+import { createScoreGains } from './score-gains';
 import './style.css';
 import { previewBoardMove, renderBoard, renderBoardSnapshot } from './board-view';
 import { createBoardDrag } from './board-drag';
@@ -55,8 +56,7 @@ let game = 1;
 let gameRecorded = false;
 let hasPlayed = false;
 let pendingPlacement = false;
-const scoreRows = ['.human-hand', '.bot-hand'];
-const scoreGains = new Map<number, { text: string; shownAt: number; expiresAt: number }>();
+const scoreGains = createScoreGains(boardView);
 let busy = true;
 let reviewIndex: number | undefined;
 let renderedReviewIndex: number | undefined;
@@ -121,52 +121,9 @@ function render(position: GameState, review = false) {
   boardView.classList.toggle('round-ended', position.roundEnded);
   renderBoard(boardView, position, review, opponentName());
   get('opponent-score-legend').textContent = opponentName();
-  if (review) {
-    for (const [seat, points] of [position.humanPoints, position.botPoints].entries()) {
-      if (points > 0) appendScoreGain(seat, scoreGainText(position, seat, points));
-    }
-  } else if (overviewPanel.hidden) renderScoreGains();
+  if (review) scoreGains.renderReview(position);
+  else if (overviewPanel.hidden) scoreGains.render();
   notice.textContent = position.notice;
-}
-
-function appendScoreGain(seat: number, text: string, elapsed?: number) {
-  const marker = document.createElement('span');
-  marker.className = elapsed === undefined ? 'score-gain replay-score-gain' : 'score-gain';
-  marker.textContent = ` ${text}`;
-  if (elapsed !== undefined) marker.style.animationDelay = `-${elapsed}ms`;
-  boardView.querySelector(`${scoreRows[seat]} strong`)?.append(marker);
-}
-
-function renderScoreGains() {
-  const now = performance.now();
-  for (const [seat, gain] of scoreGains) {
-    if (now < gain.expiresAt) appendScoreGain(seat, gain.text, now - gain.shownAt);
-  }
-}
-
-function scoreGainText(position: GameState, seat: number, points: number) {
-  const bonus = position.roundBonus;
-  if (bonus?.seat !== seat) return `+${points}`;
-  const play = points - bonus.points;
-  const round = `+${bonus.points} ${bonus.locked ? 'lock' : 'dominoes'}`;
-  return play ? `+${play} play · ${round}` : round;
-}
-
-function rememberScoreGains(previous: GameState | undefined, next: GameState) {
-  const increases = [next.humanScore - (previous?.humanScore ?? 0), next.botScore - (previous?.botScore ?? 0)];
-  increases.forEach((points, seat) => {
-    if (points <= 0) return;
-    const text = scoreGainText(next, seat, points);
-    const duration = next.roundBonus?.seat === seat ? 5000 : 3000;
-    const shownAt = performance.now();
-    const gain = { text, shownAt, expiresAt: shownAt + duration };
-    scoreGains.set(seat, gain);
-    window.setTimeout(() => {
-      if (scoreGains.get(seat) !== gain) return;
-      scoreGains.delete(seat);
-      boardView.querySelector(`${scoreRows[seat]} .score-gain:not(.replay-score-gain)`)?.remove();
-    }, duration);
-  });
 }
 
 function queueAdvance(message: string, delay: number) {
@@ -477,11 +434,15 @@ function receive(reply: Reply) {
     updateControls();
     return;
   }
+  if (!('state' in reply)) return;
   if (reply.action === 'play') {
     if (reply.accepted && pendingPlacement) scoreGains.clear();
     pendingPlacement = false;
   }
-  rememberScoreGains(state, reply.state);
+  scoreGains.remember([
+    reply.state.humanScore - (state?.humanScore ?? 0),
+    reply.state.botScore - (state?.botScore ?? 0),
+  ], reply.state.roundBonus);
   state = reply.state;
   if (state.winner >= 0 && !state.pendingInference && !gameRecorded) {
     gameRecorded = true;
@@ -573,7 +534,7 @@ const gamePage = get('game-page');
 const positionPage = get('position-analysis');
 const positionAnalysis = createPositionAnalysis(positionPage, engineUrl);
 const tacticsPage = get('tactics-page');
-const tactics = createTactics(tacticsPage);
+const tactics = createTactics(tacticsPage, engineUrl);
 function showPage() {
   const [page, query] = location.hash.slice(1).split('?');
   const playing = page === 'play';

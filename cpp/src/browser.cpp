@@ -465,6 +465,103 @@ EMSCRIPTEN_KEEPALIVE void start_game(unsigned seed, int opponent, int debug, int
     session->deal();
 }
 
+EMSCRIPTEN_KEEPALIVE const char* analyze_puzzle_mistake(const char* replay, int tile, int direction) {
+    if (!win_probability || model_ending != MatchEnd::immediate) return "";
+    try {
+        std::istringstream input(replay);
+        int first, second;
+        if (!(input >> first >> second)) return "";
+        Game game(first, second, Seat::first, 250, MatchEnd::immediate);
+        auto deal = Domino::all();
+        for (auto& domino : deal) {
+            std::size_t id;
+            if (!(input >> id)) return "";
+            domino = Domino::all().at(id);
+        }
+        if (!game.deal(deal)) return "";
+        for (input >> std::ws; !input.eof(); input >> std::ws) {
+            int id, arm;
+            if (!(input >> id >> arm)) return "";
+            Action action = Pass{};
+            if (id == -2) action = Draw{};
+            else if (id == -1) action = Pass{};
+            else {
+                if (arm < 0 || arm >= draw) return "";
+                action = Move{Domino::all().at(id), static_cast<Direction>(arm)};
+            }
+            if (!game.apply(action)) return "";
+        }
+        if (game.active_seat() != Seat::first || game.boneyard().size() > 1 ||
+            tile < 0 || direction < 0 || direction >= draw) return "";
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        SettlementSearchOptions options;
+        options.round_value = std::cref(*win_probability);
+        const auto choose = [&](const Game& position) -> std::optional<Action> {
+            const auto legal = position.legal_actions();
+            if (legal.size() == 1) return legal.front();
+            if (legal.empty()) return std::nullopt;
+            const auto seat = *position.active_seat();
+            const auto other = seat == Seat::first ? Seat::second : Seat::first;
+            const std::array world{SearchSample{position.player(other).hand, position.boneyard(), 1.0}};
+            const auto result = search_to_round_end(position, seat, world, deadline, 1, options);
+            if (!result.reached_round_end || result.scores.empty()) return std::nullopt;
+            return std::ranges::max_element(result.scores, {}, &ScoredAction::score)->action;
+        };
+        const auto line = [&](Game position, Action action, std::ostream& out) {
+            out << "{\"steps\":[";
+            bool first_step = true;
+            for (;;) {
+                if (std::chrono::steady_clock::now() >= deadline) return false;
+                const auto actor = position.active_seat();
+                if (!actor) return false;
+                const auto turn = position.apply(action);
+                if (!turn) return false;
+                if (!first_step) out << ',';
+                first_step = false;
+                out << "{\"actor\":" << static_cast<int>(*actor) << ",\"action\":[";
+                if (auto move = std::get_if<Move>(&action)) {
+                    out << move->tile.id() << ',' << static_cast<int>(move->direction);
+                } else {
+                    out << (std::holds_alternative<Draw>(action) ? "-2,-1" : "-1,-1");
+                }
+                out << "],\"points\":" << turn->play_points << '}';
+                if (turn->round || position.winner()) {
+                    const auto& round = turn->round;
+                    const auto winner = position.winner();
+                    const auto outcome = round ? (round->reason == RoundEnd::locked ? "Locked round" :
+                        *actor == Seat::first ? "You got dominoes" : "Opponent got dominoes") :
+                        *winner == Seat::first ? "You reached 250" : "Opponent reached 250";
+                    const auto score = winner ? (*winner == Seat::first ? 1.0 : -1.0)
+                        : (*win_probability)(position, Seat::first, *round);
+                    out << "],\"scores\":[" << position.player(Seat::first).score << ','
+                        << position.player(Seat::second).score << "],\"outcome\":\"" << outcome
+                        << "\",\"bonus\":" << (round ? round->bonus : 0)
+                        << ",\"win\":" << 50 * (1 + score) << '}';
+                    return true;
+                }
+                const auto next = choose(position);
+                if (!next) return false;
+                action = *next;
+            }
+        };
+
+        const auto best = choose(game);
+        if (!best) return "";
+        const Move played{Domino::all().at(tile), static_cast<Direction>(direction)};
+        std::ostringstream out;
+        out << "{\"played\":";
+        if (!line(game, played, out)) return "";
+        out << ",\"best\":";
+        if (!line(game, *best, out)) return "";
+        out << '}';
+        response = out.str();
+        return response.c_str();
+    } catch (const std::exception&) {
+        return "";
+    }
+}
+
 EMSCRIPTEN_KEEPALIVE const char* analyze_position(int target, int own, int other, const char* hand,
                                                 const char* history, int opener, int mode,
                                                 int comparison_depth) {

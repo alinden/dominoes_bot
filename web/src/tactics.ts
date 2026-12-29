@@ -1,9 +1,11 @@
 import { createBoardDrag } from './board-drag';
 import { renderBoard } from './board-view';
-import type { Action, GameState } from './protocol';
+import { createScoreGains } from './score-gains';
+import type { Action, GameState, PuzzleLine, Reply, Request } from './protocol';
 import drawPuzzle from './tactics-draw-position.json';
 import passingPuzzle from './tactics-position.json';
 import puzzlePack from './tactics-puzzle-pack.json';
+import replayData from './tactics-replays.json';
 
 interface PuzzleMove {
   action: Action;
@@ -57,37 +59,56 @@ function label([tile, direction]: Action) {
   return tile < 0 ? 'Pass' : `[${pips[tile].join(',')}] ${directions[direction]}`;
 }
 
-export function createTactics(root: HTMLElement) {
+export function createTactics(root: HTMLElement, engineUrl: string) {
   const board = root.querySelector<HTMLElement>('#tactics-board')!;
   const progress = root.querySelector<HTMLElement>('#tactics-progress')!;
   const status = root.querySelector<HTMLElement>('#tactics-feedback')!;
   const mistake = root.querySelector<HTMLElement>('#tactics-mistake')!;
+  const comparison = root.querySelector<HTMLElement>('#tactics-comparison')!;
   const results = root.querySelector<HTMLElement>('#tactics-results')!;
   const rankings = root.querySelector<HTMLOListElement>('#tactics-rankings')!;
   const history = root.querySelector<HTMLElement>('#tactics-history')!;
   const retry = root.querySelector<HTMLButtonElement>('#tactics-retry')!;
   const pass = root.querySelector<HTMLButtonElement>('#tactics-pass')!;
   const nextPuzzle = root.querySelector<HTMLButtonElement>('#tactics-next')!;
-  let puzzleIndex = 0;
-  let puzzle = puzzles[puzzleIndex];
+  const scoreGains = createScoreGains(board);
+  const visited = new Set<string>();
+  const queue = [...puzzles];
+  for (let i = queue.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [queue[i], queue[j]] = [queue[j], queue[i]];
+  }
+  const priority = new Map(queue.map((entry) => {
+    const attempted = readStorage(historyKey(entry));
+    const solved = attempted === 'correct' || readStorage(`${historyKey(entry)}:solved`) === '1';
+    return [entry.id, solved ? 2 : attempted === 'incorrect' ? 1 : 0];
+  }));
+  queue.sort((a, b) => priority.get(a.id)! - priority.get(b.id)!);
+  let puzzle = queue[0];
   let position = puzzle.position;
   let turn = puzzle.firstTurn;
-  let firstAttempt = readHistory();
+  let firstAttempt = readStorage(historyKey(puzzle));
 
-  function historyKey() {
-    return puzzle.historyKey ?? `bonefish:tactics:${puzzle.id}:v1`;
+  function historyKey(entry: Puzzle) {
+    return entry.historyKey ?? `bonefish:tactics:${entry.id}:v1`;
   }
 
-  function readHistory() {
+  function readStorage(key: string) {
     try {
-      return localStorage.getItem(historyKey());
+      return localStorage.getItem(key);
     } catch {
       return null;
     }
   }
+
+  function upcomingPuzzle() {
+    return queue.find((entry) => !visited.has(entry.id));
+  }
   let initialMove: PuzzleMove | undefined;
   const playedMoves = new Map<PuzzlePosition, PuzzleMove>();
   let answered = false;
+  let comparisonWorker: Worker | undefined;
+  const replayActions: Action[] = [];
   let replyTimer: number | undefined;
   const enableMoves = createBoardDrag(board, play);
 
@@ -103,12 +124,27 @@ export function createTactics(root: HTMLElement) {
       return;
     }
     playedMoves.set(position, move);
-    position = move.next!;
+    if (tile >= 0) scoreGains.clear();
+    applyPuzzleMove(move);
     if (tile === passTile || position.outcome) {
       finish(true);
       return;
     }
     render(tile === draw ? `You drew [${pips[position.hands[0].at(-1)!].join(',')}].` : 'Correct.');
+  }
+
+  function applyPuzzleMove(move: PuzzleMove) {
+    replayActions.push(move.action);
+    const next = move.next!;
+    const increases = next.scores.map((score, seat) => score - position.scores[seat]);
+    const bonus = next.bonus ?? 0;
+    const bonusSeat = bonus
+      ? increases.findIndex((points, seat) => points - (seat === position.active ? move.points ?? 0 : 0) === bonus)
+      : -1;
+    scoreGains.remember(increases, bonusSeat < 0 ? null : {
+      seat: bonusSeat, points: bonus, locked: next.outcome === 'Locked round',
+    });
+    position = next;
   }
 
   function render(message: string) {
@@ -117,6 +153,7 @@ export function createTactics(root: HTMLElement) {
     const choices = position.active === 0 && !answered ? position.moves ?? [] : [];
     const actions = choices.filter(({ action }) => action[0] >= 0)
       .flatMap(({ action, aliases }) => [action, ...(aliases ?? []).map((dir): Action => [action[0], dir])]);
+    board.classList.toggle('round-ended', Boolean(position.outcome));
     renderBoard(board, {
       target: 250, ending: 'immediate', phase: 2, active: position.active, winner: -1,
       pendingInference: false, inferenceTimedOut: false, roundEnded: Boolean(position.outcome),
@@ -125,6 +162,7 @@ export function createTactics(root: HTMLElement) {
       humanHand: position.hands[0], botHand: position.hands[1], actions, boardMoves: actions,
       spinner: puzzle.spinner, lastPlayed: position.lastPlayed, chains: position.chains,
     }, true, 'Opponent', true);
+    scoreGains.render();
     enableMoves(actions);
     const forced = choices.find(({ action }) => action[0] < 0);
     pass.hidden = !forced;
@@ -137,10 +175,10 @@ export function createTactics(root: HTMLElement) {
         let drawn = 0;
         while (reply.action[0] === draw) {
           drawn += 1;
-          position = reply.next!;
+          applyPuzzleMove(reply);
           reply = position.moves![0];
         }
-        position = reply.next!;
+        applyPuzzleMove(reply);
         if (position.outcome) finish(true);
         else {
           turn += 1;
@@ -191,16 +229,91 @@ export function createTactics(root: HTMLElement) {
     }
   }
 
-  function finish(correct: boolean, mistakenAction?: Action) {
-    answered = true;
-    if (firstAttempt === null) {
-      firstAttempt = correct ? 'correct' : 'incorrect';
-      try {
-        localStorage.setItem(historyKey(), firstAttempt);
-      } catch {
-        // Keep the current attempt in memory for this session.
+  function appendLine(container: HTMLElement, moves: string, result: string) {
+    const line = document.createElement('div');
+    line.className = 'tactics-line';
+    for (const part of moves.split(/(\(\+[^)]+\))/)) {
+      if (part.startsWith('(+')) {
+        const points = document.createElement('strong');
+        points.textContent = part;
+        line.append(points);
+      } else {
+        line.append(part);
       }
     }
+    const outcome = document.createElement('div');
+    outcome.className = 'tactics-outcome';
+    outcome.textContent = result;
+    container.append(line, outcome);
+  }
+
+  function showContinuation(title: string, line: PuzzleLine) {
+    const row = document.createElement('p');
+    const heading = document.createElement('strong');
+    heading.textContent = title;
+    row.append(heading);
+    const continuation = document.createElement('div');
+    let turnNumber = turn;
+    let draws = 0;
+    const moves: string[] = [];
+    for (const [index, step] of line.steps.entries()) {
+      if (step.action[0] === draw) {
+        draws += 1;
+        continue;
+      }
+      const last = index === line.steps.length - 1;
+      const prefix = draws ? `draw ${draws} ${draws === 1 ? 'tile' : 'tiles'} and ` : '';
+      const play = step.action[0] === passTile ? 'pass' : `${draws ? 'play ' : ''}${label(step.action)}`;
+      const points = step.points ? ` (+${step.points}${last ? ' play' : ''})` : '';
+      const bonus = last && line.bonus ? ` (+${line.bonus} ${line.outcome === 'Locked round' ? 'locked' : 'dominoes'})` : '';
+      moves.push(`${step.actor === 0 ? `${turnNumber++}.` : '–'} ${prefix}${play}${points}${bonus}`);
+      draws = 0;
+    }
+    appendLine(continuation, moves.join(' '),
+      `${line.outcome} · Final score ${line.scores[0]}–${line.scores[1]} · ${line.win.toFixed(2)}% win probability`);
+    comparison.append(row, continuation);
+  }
+
+  function compareMistake(action: Action) {
+    const setup = (replayData as Record<string, string>)[puzzle.id];
+    if (!setup || replayActions.length === 0) return;
+    const worker = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module' });
+    comparisonWorker = worker;
+    comparison.hidden = false;
+    comparison.textContent = 'Calculating continuations…';
+    const unavailable = () => {
+      if (comparisonWorker !== worker) return;
+      worker.terminate();
+      comparisonWorker = undefined;
+      comparison.textContent = 'Continuation comparison unavailable.';
+    };
+    worker.onerror = unavailable;
+    worker.onmessage = ({ data }: MessageEvent<Reply>) => {
+      if (comparisonWorker !== worker) return;
+      if (!('puzzleComparison' in data)) {
+        unavailable();
+        return;
+      }
+      worker.terminate();
+      comparisonWorker = undefined;
+      comparison.replaceChildren();
+      showContinuation('After your move', data.puzzleComparison.played);
+      showContinuation('After the best move', data.puzzleComparison.best);
+    };
+    worker.postMessage({
+      type: 'puzzle-mistake', engineUrl, replay: `${setup} ${replayActions.flat().join(' ')}`, action,
+    } satisfies Request);
+  }
+
+  function finish(correct: boolean, mistakenAction?: Action) {
+    answered = true;
+    try {
+      if (firstAttempt === null) localStorage.setItem(historyKey(puzzle), correct ? 'correct' : 'incorrect');
+      if (correct) localStorage.setItem(`${historyKey(puzzle)}:solved`, '1');
+    } catch {
+      // The puzzle remains playable when storage is unavailable.
+    }
+    firstAttempt ??= correct ? 'correct' : 'incorrect';
     render(correct ? 'Correct. You solved the puzzle.' : 'Incorrect. There’s a better move.');
     status.dataset.result = correct ? 'correct' : 'incorrect';
     const icon = document.createElement('span');
@@ -209,7 +322,10 @@ export function createTactics(root: HTMLElement) {
     icon.textContent = correct ? '✓' : '✕';
     status.prepend(icon);
     mistake.hidden = !mistakenAction;
-    if (mistakenAction) mistake.textContent = `Mistake: ${turn}. ${label(mistakenAction)}`;
+    if (mistakenAction) {
+      mistake.textContent = `Mistake: ${turn}. ${label(mistakenAction)}`;
+      compareMistake(mistakenAction);
+    }
     rankings.replaceChildren(...puzzle.position.moves!.map((move) => {
       const item = document.createElement('li');
       const heading = document.createElement('strong');
@@ -217,24 +333,11 @@ export function createTactics(root: HTMLElement) {
         + (move === initialMove ? ' · Your first move' : '');
       const continuation = bestPlay(move, correct && move === initialMove);
       if (continuation.equivalent) heading.textContent += ' · Equivalent best line';
-      const line = document.createElement('div');
-      line.className = 'tactics-line';
-      for (const part of continuation.moves.split(/(\(\+[^)]+\))/)) {
-        if (part.startsWith('(+')) {
-          const points = document.createElement('strong');
-          points.textContent = part;
-          line.append(points);
-        } else {
-          line.append(part);
-        }
-      }
-      const outcome = document.createElement('div');
-      outcome.className = 'tactics-outcome';
-      outcome.textContent = continuation.result;
-      item.append(heading, line, outcome);
+      item.append(heading);
+      appendLine(item, continuation.moves, continuation.result);
       return item;
     }));
-    nextPuzzle.hidden = puzzleIndex === puzzles.length - 1;
+    nextPuzzle.hidden = !upcomingPuzzle();
     results.hidden = false;
     showHistory();
   }
@@ -252,6 +355,11 @@ export function createTactics(root: HTMLElement) {
   };
   function startPuzzle() {
     window.clearTimeout(replyTimer);
+    comparisonWorker?.terminate();
+    comparisonWorker = undefined;
+    comparison.hidden = true;
+    replayActions.length = 0;
+    scoreGains.clear();
     answered = false;
     initialMove = undefined;
     playedMoves.clear();
@@ -265,21 +373,21 @@ export function createTactics(root: HTMLElement) {
 
   retry.onclick = startPuzzle;
   nextPuzzle.onclick = () => {
-    if (answered && puzzleIndex + 1 < puzzles.length) {
-      location.hash = `tactics?puzzle=${puzzles[puzzleIndex + 1].id}`;
-    }
+    const next = upcomingPuzzle();
+    if (answered && next) location.hash = `puzzles?puzzle=${next.id}`;
   };
   return {
     show(id: string | null) {
-      const requested = puzzles.findIndex((entry) => entry.id === id);
-      if (requested >= 0 && requested !== puzzleIndex) {
-        puzzleIndex = requested;
-        puzzle = puzzles[puzzleIndex];
-        firstAttempt = readHistory();
+      const requested = queue.find((entry) => entry.id === id);
+      if (requested && requested !== puzzle) {
+        puzzle = requested;
+        firstAttempt = readStorage(historyKey(puzzle));
         startPuzzle();
       } else if (board.childElementCount === 0) {
         render('');
       }
+      visited.add(puzzle.id);
+      if (answered) nextPuzzle.hidden = !upcomingPuzzle();
       if (location.hash !== `#puzzles?puzzle=${puzzle.id}`) {
         window.history.replaceState(window.history.state, '', `#puzzles?puzzle=${puzzle.id}`);
       }

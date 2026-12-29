@@ -463,6 +463,7 @@ dialog fieldset {
 [data-result="incorrect"] .tactics-result-icon { color: #e57373; }
 #tactics-history { color: var(--muted); }
 
+#tactics-comparison:not([hidden]) + #tactics-results { margin-top: 1.5rem; }
 #tactics-rankings > li { margin-bottom: .85rem; }
 .tactics-line { color: var(--accent); }
 .tactics-outcome { color: var(--muted); }

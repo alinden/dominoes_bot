@@ -82,11 +82,20 @@ export interface OpeningAnalysis {
   moves: { tile: number; direction: number; winChance: number }[];
 }
 
+export interface PuzzleLine {
+  steps: { actor: number; action: Action; points: number }[];
+  scores: [number, number];
+  outcome: string;
+  bonus: number;
+  win: number;
+}
+
 export type Request =
   | { type: 'start'; engineUrl: string; settings: Settings; seed: number; debug: boolean }
   | ({ type: 'analyze-position'; engineUrl: string; scores: [number, number]; hand: number[];
         history: Action[]; opener: number; mode: 0 | 1 | 2; comparisonDepth: number }
       & Pick<Settings, 'target' | 'ending'>)
+  | { type: 'puzzle-mistake'; engineUrl: string; replay: string; action: Action }
   | { type: 'advance' }
   | { type: 'review' | 'review-step'; index: number }
   | { type: 'review-deep'; index: number; engineUrl: string; history: string }
@@ -100,4 +109,5 @@ export type Reply =
   | { review: ReviewState; index: number; history?: string }
   | { overview: GameOverview; history: string }
   | { overviewRechecksRemaining: number }
+  | { puzzleComparison: { played: PuzzleLine; best: PuzzleLine } }
   | { error: string };
