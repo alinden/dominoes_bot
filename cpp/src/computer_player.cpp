@@ -96,6 +96,12 @@ void ComputerPlayer::prepare_learned_samples(
 std::chrono::milliseconds ComputerPlayer::move_budget() const {
     const bool opening = game.board().size() == 0;
     if (!opening && non_opening_budget) return *non_opening_budget;
+    // Keep the wider Standard Bonefish search budget for early replies.
+    if (!opening && strength == Strength::fast && move_search.exact_root_bounds) {
+        const auto tiles = game.board().size();
+        if (tiles <= 2) return std::chrono::seconds(4);
+        if (tiles <= 4) return std::chrono::seconds(3);
+    }
     if (strength == Strength::full) return std::chrono::seconds(opening ? 30 : 10);
     return std::chrono::seconds(opening ? 10 : 2);
 }

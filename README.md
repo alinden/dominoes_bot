@@ -163,19 +163,20 @@ npm --prefix web run dev
 ```
 
 The browser offers two opponents. Bonefish uses learned hand inference and
-searches up to 256 sampled worlds with exact root pruning under Standard
-rules. Finish Round uses a nominal breadth of 64. Jellyfish is available
-under Standard rules. It uses separate scorers for openings and one-tile
-positions, then a shared scorer with GRU context from two through seven tiles.
-After seven tiles it switches to search.
-The opponent model weights ship with the website source.
+search. Under Standard rules, it samples up to 256 worlds and uses Jellyfish
+networks to order root moves for exact pruning through 12 tiles placed.
+Jellyfish ranks legal moves from public information and its own hand through
+12 tiles placed, then switches to search. Jellyfish is available under
+Standard rules. The opponent model weights ship with the website source.
 
-Bonefish search gets 10 seconds for a free opening and two seconds for
-other moves. The timer starts after inference, and search time counts
-toward the wait before a move is shown. Jellyfish uses a two-second minimum
-for ordinary plays. Both opponents use a short pause for draws and forced
-placements after drawing, and play forced passes, immediate wins, and
-dominoes placements without a fixed wait.
+Bonefish gets 10 seconds for a free opening. Under Standard rules, it gets four
+seconds at one or two tiles placed, three seconds at three or four tiles
+placed, and two seconds thereafter. Finish Round uses two seconds for
+non-opening moves. The timer starts after inference and includes search time.
+Jellyfish uses a one-second minimum for ordinary plays and a one-second move
+search budget once it switches to search. Both opponents use a short pause
+for draws and forced placements after drawing, and play forced passes,
+immediate wins, and dominoes placements without a fixed wait.
 
 Use `npm --prefix web run build` to produce `web/dist`, including the
 service worker and its list of offline assets. To test installation and

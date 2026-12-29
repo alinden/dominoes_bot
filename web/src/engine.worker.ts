@@ -14,6 +14,7 @@ let debug = false;
 const opponentIds = { fast: 1, jellyfish: 2 } as const;
 let loadedRankerEnding: GameEnding | undefined;
 let jellyfishLoaded = false;
+let latePublicLoaded = false;
 
 async function withModelData(engine: Engine, urls: URL[], load: (pointers: number[]) => unknown) {
   const weights = await Promise.all(urls.map(async (url) => {
@@ -78,6 +79,11 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         : /^target\s+\d+\s+immediate\s/.test(data.history) ? 'immediate' : 'finish-round';
       if (loadedEnding !== ending) await loadModels(engine, engineUrl, ending);
       await loadOpponent(engine, engineUrl, 'fast', ending);
+      if (data.type === 'start' && ending === 'immediate' && !latePublicLoaded) {
+        await withModelData(engine, [new URL('../bots/jellyfish-late.weights', engineUrl)], ([weights]) =>
+          engine!.cwrap('load_late_public_model', 'number', ['number'])(weights));
+        latePublicLoaded = true;
+      }
       if (data.type === 'analyze-position') {
         const result = engine.cwrap('analyze_position', 'string',
           ['number', 'number', 'number', 'string', 'string', 'number', 'number', 'number'])(
