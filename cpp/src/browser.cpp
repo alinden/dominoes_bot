@@ -28,7 +28,9 @@ std::optional<WinProbability> win_probability;
 MatchEnd model_ending = MatchEnd::finish_round;
 enum class Opponent { bonefish = 1, jellyfish };
 std::optional<public_models::HandRanker> hand_ranker;
-std::optional<public_models::PublicMoveScorer> jellyfish_opening, jellyfish_one, jellyfish_later;
+std::optional<public_models::PublicMoveScorer> jellyfish_opening, jellyfish_one, jellyfish_later, jellyfish_late;
+constexpr auto late_public_cutoff = 12;
+constexpr auto jellyfish_budget = std::chrono::milliseconds(1000);
 
 class AnalysisHistory {
 public:
@@ -102,7 +104,7 @@ struct Session {
     std::vector<public_models::Event> history;
 
     bool uses_public_scorer() const {
-        return opponent == Opponent::jellyfish && game.board().size() <= public_models::jellyfish_last_scored_board_size;
+        return opponent == Opponent::jellyfish && game.board().size() <= late_public_cutoff;
     }
 
     bool needs_inference() const {
@@ -122,12 +124,17 @@ struct Session {
         const auto tiles = game.board().size();
         const bool uses_scorer = uses_public_scorer();
         const bool order_for_search = move_search_settings(opponent, game.match_end()).exact_root_bounds &&
-            tiles <= public_models::jellyfish_last_scored_board_size;
-        if (!uses_scorer && !order_for_search) return bot.choose();
+            tiles <= late_public_cutoff;
+        if (!uses_scorer && !order_for_search) {
+            if (debug) decision_log << "Search at " << tiles << " tiles\n";
+            return bot.choose();
+        }
         const auto legal = game.legal_actions();
         if (legal.size() == 1) return legal.front();
         const auto& scorer = tiles == 0 ? jellyfish_opening.value() :
-            tiles == 1 ? jellyfish_one.value() : jellyfish_later.value();
+            tiles == 1 ? jellyfish_one.value() :
+            tiles <= public_models::jellyfish_last_scored_board_size ? jellyfish_later.value() : jellyfish_late.value();
+        if (debug) decision_log << (uses_scorer ? "Public move scorer at " : "Public root ordering at ") << tiles << " tiles\n";
         auto scores = scorer.scores(game, robot, history, legal, &hand_ranker.value());
         if (uses_scorer) return std::ranges::max(scores, {}, &ScoredAction::score).action;
         std::ranges::stable_sort(scores, std::ranges::greater{}, &ScoredAction::score);
@@ -140,7 +147,8 @@ struct Session {
     Session(unsigned seed, Opponent opponent, bool debug, int target, MatchEnd ending)
         : game(0, 0, std::nullopt, target, ending), random(seed), debug(debug),
           bot(game, random, seed, Strength::fast, neural_models.value(), win_probability.value(),
-              debug ? &decision_log : nullptr, 1, robot, std::nullopt, move_search_settings(opponent, ending)),
+              debug ? &decision_log : nullptr, 1, robot, opponent == Opponent::jellyfish ? std::optional{jellyfish_budget} : std::nullopt,
+              move_search_settings(opponent, ending)),
           opponent(opponent) {
         if (debug) decision_log << "Game seed " << seed << '\n';
     }
@@ -207,7 +215,7 @@ struct Session {
         std::optional<Game> before;
         // Update hard hand constraints during Jellyfish's scorer-only turns.
         if (bot.needs_position_before(action) &&
-            (opponent != Opponent::jellyfish || game.board().size() >= public_models::jellyfish_last_scored_board_size)) before = game;
+            (opponent != Opponent::jellyfish || game.board().size() >= late_public_cutoff)) before = game;
         const auto context = public_models::features(game, robot);
         const auto drawn = std::holds_alternative<Draw>(action) && !game.boneyard().empty()
             ? std::optional{game.boneyard().front()} : std::nullopt;
@@ -351,7 +359,7 @@ struct Session {
                 const bool forced_placement_after_draw = turn_draws > 0 && std::holds_alternative<Move>(chosen)
                     && (game.board().shape() == BoardShape::spinner_only || game.legal_moves().size() == 1);
                 minimum_ms = std::holds_alternative<Draw>(chosen) || forced_placement_after_draw
-                    ? 450 : opponent == Opponent::jellyfish ? 2000 : static_cast<int>(bot.move_budget().count());
+                    ? 450 : opponent == Opponent::jellyfish ? static_cast<int>(jellyfish_budget.count()) : static_cast<int>(bot.move_budget().count());
             }
             if (debug) {
                 decision_log << "Chosen: ";
@@ -417,6 +425,16 @@ EMSCRIPTEN_KEEPALIVE int load_neural_models(const char* opening_weights, const c
         neural_models.emplace(std::move(models));
         win_probability.emplace(std::move(probabilities));
         model_ending = ending;
+        return 1;
+    } catch (const std::exception&) {
+        return 0;
+    }
+}
+
+EMSCRIPTEN_KEEPALIVE int load_late_public_model(const char* weights) {
+    try {
+        std::istringstream input(weights);
+        jellyfish_late.emplace(input);
         return 1;
     } catch (const std::exception&) {
         return 0;
