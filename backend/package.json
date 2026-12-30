@@ -1,0 +1,12 @@
+{
+  "name": "bonefish-puzzle-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "seed": "node seed.mjs"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "ws": "^8.23.4"
+  }
+}

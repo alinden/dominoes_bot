@@ -469,9 +469,9 @@ EMSCRIPTEN_KEEPALIVE const char* analyze_puzzle_mistake(const char* replay, int 
     if (!win_probability || model_ending != MatchEnd::immediate) return "";
     try {
         std::istringstream input(replay);
-        int first, second;
-        if (!(input >> first >> second)) return "";
-        Game game(first, second, Seat::first, 250, MatchEnd::immediate);
+        int opener, first, second;
+        if (!(input >> opener >> first >> second) || (opener != 0 && opener != 1)) return "";
+        Game game(first, second, static_cast<Seat>(opener), 250, MatchEnd::immediate);
         auto deal = Domino::all();
         for (auto& domino : deal) {
             std::size_t id;

@@ -1,0 +1,7 @@
+[build]
+  base = "backend"
+  publish = "public"
+  functions = "functions"
+
+[functions]
+  node_bundler = "esbuild"

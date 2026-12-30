@@ -33,6 +33,36 @@ interface Puzzle {
   spinner: number;
   position: PuzzlePosition;
   historyKey?: string;
+  replay?: string;
+}
+
+interface DisplayRating {
+  rating: number;
+  deviation: number;
+  provisional: boolean;
+}
+
+interface RatedPuzzle extends Puzzle {
+  version: number;
+  rating: DisplayRating;
+  attempted: boolean;
+}
+
+const puzzleApi = import.meta.env.VITE_PUZZLE_API_URL?.trim();
+
+async function puzzleRequest<T>(credential: string, data: object): Promise<T> {
+  const response = await fetch(puzzleApi, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain' },
+    body: JSON.stringify({ ...data, credential }),
+    signal: AbortSignal.timeout(12000),
+  });
+  if (!response.ok) throw new Error('Rated puzzles are unavailable.');
+  return response.json();
+}
+
+function ratingLabel(rating: DisplayRating) {
+  return `${rating.rating}${rating.provisional ? ' (provisional)' : ''}`;
 }
 
 // These positions and continuations come from full-information search through settlement.
@@ -61,6 +91,7 @@ function label([tile, direction]: Action) {
 
 export function createTactics(root: HTMLElement, engineUrl: string) {
   const board = root.querySelector<HTMLElement>('#tactics-board')!;
+  const ratings = root.querySelector<HTMLElement>('#tactics-rating')!;
   const progress = root.querySelector<HTMLElement>('#tactics-progress')!;
   const status = root.querySelector<HTMLElement>('#tactics-feedback')!;
   const mistake = root.querySelector<HTMLElement>('#tactics-mistake')!;
@@ -88,6 +119,11 @@ export function createTactics(root: HTMLElement, engineUrl: string) {
   let position = puzzle.position;
   let turn = puzzle.firstTurn;
   let firstAttempt = readStorage(historyKey(puzzle));
+  let credential: string | undefined;
+  let rated: RatedPuzzle | undefined;
+  let playerRating: DisplayRating | undefined;
+  let catalogRequest = 0;
+  let ratingMessage = '';
 
   function historyKey(entry: Puzzle) {
     return entry.historyKey ?? `bonefish:tactics:${entry.id}:v1`;
@@ -98,6 +134,27 @@ export function createTactics(root: HTMLElement, engineUrl: string) {
       return localStorage.getItem(key);
     } catch {
       return null;
+    }
+  }
+
+  function showRating() {
+    ratings.hidden = !puzzleApi;
+    ratings.textContent = rated && playerRating
+      ? [`Your rating ${ratingLabel(playerRating)}`, `Puzzle rating ${ratingLabel(rated.rating)}`,
+        ratingMessage || (rated.attempted ? 'Practice retry' : 'Rated attempt')].join(' · ')
+      : ratingMessage;
+  }
+
+  function guestCredential() {
+    if (credential) return credential;
+    const key = 'bonefish:puzzles:guest';
+    try {
+      const saved = localStorage.getItem(key);
+      credential = saved ?? crypto.randomUUID();
+      if (!saved) localStorage.setItem(key, credential);
+      return credential;
+    } catch {
+      return undefined;
     }
   }
 
@@ -148,6 +205,7 @@ export function createTactics(root: HTMLElement, engineUrl: string) {
   }
 
   function render(message: string) {
+    showRating();
     progress.textContent = `· #${puzzle.id} · Turn ${turn}`;
     status.removeAttribute('data-result');
     const choices = position.active === 0 && !answered ? position.moves ?? [] : [];
@@ -275,7 +333,7 @@ export function createTactics(root: HTMLElement, engineUrl: string) {
   }
 
   function compareMistake(action: Action) {
-    const setup = (replayData as Record<string, string>)[puzzle.id];
+    const setup = puzzle.replay ?? (replayData as Record<string, string>)[puzzle.id];
     if (!setup || replayActions.length === 0) return;
     const worker = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module' });
     comparisonWorker = worker;
@@ -337,9 +395,39 @@ export function createTactics(root: HTMLElement, engineUrl: string) {
       appendLine(item, continuation.moves, continuation.result);
       return item;
     }));
-    nextPuzzle.hidden = !upcomingPuzzle();
+    nextPuzzle.hidden = !rated && !upcomingPuzzle();
     results.hidden = false;
     showHistory();
+    void saveRating(mistakenAction);
+
+  }
+
+  async function saveRating(mistake?: Action) {
+    const entry = rated;
+    const token = guestCredential();
+    if (!puzzleApi || !entry || entry.attempted || !token) return;
+    const actions = mistake ? [...replayActions, mistake] : [...replayActions];
+    ratingMessage = 'Saving rating…';
+    retry.disabled = nextPuzzle.disabled = true;
+    showRating();
+    try {
+      const result = await puzzleRequest<{ rated: boolean; player: DisplayRating; puzzle: DisplayRating }>(token, {
+        type: 'attempt', id: entry.id, version: entry.version, actions,
+      });
+      if (rated !== entry) return;
+      const delta = result.player.rating - (playerRating?.rating ?? result.player.rating);
+      playerRating = result.player;
+      entry.rating = result.puzzle;
+      entry.attempted = true;
+      ratingMessage = result.rated ? `Rating change ${delta > 0 ? '+' : ''}${delta}` : 'Already rated';
+    } catch {
+      if (rated === entry) ratingMessage = 'Rating could not be saved';
+    } finally {
+      if (rated === entry) {
+        retry.disabled = nextPuzzle.disabled = false;
+        showRating();
+      }
+    }
   }
 
   function showHistory() {
@@ -371,28 +459,84 @@ export function createTactics(root: HTMLElement, engineUrl: string) {
     board.querySelector<HTMLButtonElement>('.tile-pick:not(:disabled)')?.focus();
   }
 
-  retry.onclick = startPuzzle;
-  nextPuzzle.onclick = () => {
-    const next = upcomingPuzzle();
-    if (answered && next) location.hash = `puzzles?puzzle=${next.id}`;
+  retry.onclick = () => {
+    ratingMessage = '';
+    startPuzzle();
   };
+  nextPuzzle.onclick = () => {
+    if (!answered) return;
+    if (rated) {
+      void loadRated(null, puzzle.id);
+      return;
+    }
+    const next = upcomingPuzzle();
+    if (next) location.hash = `puzzles?puzzle=${next.id}`;
+  };
+  function selectPuzzle(entry: Puzzle) {
+    puzzle = entry;
+    firstAttempt = readStorage(historyKey(puzzle));
+    visited.add(puzzle.id);
+    retry.disabled = nextPuzzle.disabled = false;
+    startPuzzle();
+    historyReplace();
+    showHistory();
+  }
+
+  async function loadRated(id: string | null, exclude?: string) {
+    const request = ++catalogRequest;
+    ratingMessage = 'Loading rated puzzle…';
+    ratings.hidden = false;
+    ratings.textContent = ratingMessage;
+    nextPuzzle.disabled = true;
+    try {
+      const token = guestCredential();
+      if (!token) throw new Error('Guest storage is unavailable.');
+      const data = await puzzleRequest<{ player: DisplayRating; puzzle: RatedPuzzle | null }>(
+        token, { type: 'load', id, exclude });
+      if (request !== catalogRequest || root.hidden) return;
+      playerRating = data.player;
+      rated = data.puzzle ?? undefined;
+      if (rated) {
+        ratingMessage = '';
+        if (exclude) {
+          // Keep a history entry for the previous puzzle without reloading this one.
+          window.history.pushState(window.history.state, '', `#puzzles?puzzle=${rated.id}`);
+        }
+        selectPuzzle(rated);
+        return;
+      }
+      ratingMessage = id ? 'Practice puzzle' : 'No new rated puzzles · Practice mode';
+    } catch {
+      if (request !== catalogRequest || root.hidden) return;
+      rated = undefined;
+      ratingMessage = 'Ratings unavailable · Practice mode';
+    }
+    const practice = queue.find((entry) => entry.id === id) ?? upcomingPuzzle() ?? queue[0];
+    selectPuzzle(practice);
+  }
+
+  function historyReplace() {
+    if (location.hash !== `#puzzles?puzzle=${puzzle.id}`) {
+      window.history.replaceState(window.history.state, '', `#puzzles?puzzle=${puzzle.id}`);
+    }
+  }
+
   return {
     show(id: string | null) {
+      if (puzzleApi && (!board.childElementCount || id !== puzzle.id)) {
+        void loadRated(id);
+        return;
+      }
       const requested = queue.find((entry) => entry.id === id);
       if (requested && requested !== puzzle) {
-        puzzle = requested;
-        firstAttempt = readStorage(historyKey(puzzle));
-        startPuzzle();
+        selectPuzzle(requested);
       } else if (board.childElementCount === 0) {
         render('');
       }
       visited.add(puzzle.id);
-      if (answered) nextPuzzle.hidden = !upcomingPuzzle();
-      if (location.hash !== `#puzzles?puzzle=${puzzle.id}`) {
-        window.history.replaceState(window.history.state, '', `#puzzles?puzzle=${puzzle.id}`);
-      }
+      if (answered) nextPuzzle.hidden = !rated && !upcomingPuzzle();
+      historyReplace();
       showHistory();
     },
   };
-
 }

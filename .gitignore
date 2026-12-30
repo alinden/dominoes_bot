@@ -12,3 +12,6 @@ __pycache__/
 *.py[cod]
 /decisions.log
 /cpp-decisions.log
+
+/backend/node_modules/
+/backend/.env*
