@@ -12,7 +12,7 @@
     <link rel="manifest" href="./manifest.webmanifest">
     <link rel="apple-touch-icon" href="./bonefish-192.png">
     <title>Bonefish Dominoes</title>
-    <script type="module" crossorigin src="./assets/index-Drln5fSl.js"></script>
+    <script type="module" crossorigin src="./assets/index-B4b1tg8K.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/index-B7dykOAI.css">
   </head>
   <body>
@@ -229,6 +229,8 @@
         <div id="tactics-board"></div>
         <button id="tactics-pass" type="button" hidden>Pass</button>
         <p id="tactics-feedback" role="status"></p>
+        <p id="tactics-rating" aria-live="polite" hidden></p>
+        <button id="tactics-load-retry" type="button" hidden>Retry loading</button>
         <p id="tactics-mistake" hidden></p>
         <div id="tactics-comparison" aria-live="polite" hidden></div>
         <section id="tactics-results" aria-label="Solution" hidden>
@@ -237,7 +239,6 @@
           <button id="tactics-retry" type="button">Try again</button>
           <button id="tactics-next" type="button">Next puzzle</button>
         </section>
-        <p id="tactics-history" hidden></p>
       </section>
     </main>
     <dialog id="history" aria-labelledby="history-title">
